@@ -12,6 +12,8 @@
 - **VoLTE 解锁**：为缺 `ims` 接入点的运营商自动补行，国内外卡通用；
 - **第三方桌面解锁**：不依赖 LSPosed/`lsp_fix` 就能把第三方桌面设为默认（开机前几秒掩住
   `ro.build.characteristics`，系统起来即还原，locale/区域身份不动）；
+- **一键解锁**：已临时 root 的 LDY-AN00 在 WebUI「解锁/OTA」页一键把解锁版 `preloader` + `lk`
+  写入对槽与活动槽（备份、读回校验、失败回滚、不自动重启）；
 - **相机修复**：扫码场景禁用 QRFUSION 多帧融合；SmartAE 曝光目标可调；主摄 MTK ISP EE 锐化档位；
   前置美颜强度可调（人像与拍照页自拍均已覆盖）；超广角 0.7x 暗光长曝/ISO 增益可调。
 
@@ -125,6 +127,16 @@ PM-QoS min/max 票对（slot 0-3→policy0、4-6→policy4、7→policy7），la
 - **开销**：触摸侧只有原有 evdev 阻塞监听，无 5Hz 轮询、400ms hold timer 或 200ms
   续写；每次触摸正常路径两次文件 rename。PowerHAL 每次 `setCPUFreq` 多一次
   `faccessat`，不新增常驻监听。native 覆盖仅在本机原库 SHA256 匹配时挂载，固件不符自动跳过。
+
+## 刷新率实测补充（2026-12-19，OS11 125，供参考）
+
+- Honor 不是固定全局 120Hz：静止约 60Hz，触摸/滚动时切到 120Hz，松手静止后回 60Hz（桌面滑动同样 60→120→60）。
+- QQ 消息列表、QQ 空间动态信息流滑动期间均为 120Hz、静止回 60Hz。
+- B站首页推荐流、评论区滑动期间为 120Hz、静止回 60Hz；视频播放（1x、2x 倍速、横屏全屏）持续播放期间
+  SurfaceFlinger 保持 60Hz，仅点按屏幕/控制条瞬间短暂升到 120Hz 随后回 60Hz（测试视频为 2D 60fps 内容，
+  未验证 120fps 视频源）。
+- Honor 原厂 `vendor.honor.ha` 在触摸/亮灭屏/锁屏事件后自身就会把 `lcd_self_adapt_min_fps` 写为 1 并下发
+  `switch-self-adapt-1fps-dc-command`；因此本模块不重复做 LTPO 开关，静置 1Hz 交还原厂策略。
 
 **OTA 合并保护（v2.4.1）**：检测到 Virtual A/B `snapuserd` 仍在合并时，本次开机
 `post-fs-data/service` 全程跳过，避免中断系统槽写入；下次正常开机自动恢复，不延迟重试、
@@ -360,14 +372,17 @@ profileMcc≠460）：area==1（境外）才放行返回 0，area==0（境内）
 社区靠模拟位置把 area 骗成 1。
 
 - 修法：模块内置一个 libxposed hook APK（`esimhook/esimfix.apk`，包名
-  `com.tamer.esimfix`，作用域 `com.hihonor.esimservice`），把
+  `com.tamer.esimfix`，作用域 `com.hihonor.esimservice` + `com.hihonor.ouc` +
+  `com.android.systemui`；后两者给「参数更新去自动重启」与「指纹解锁成功短震动」用），把
   `e.checkLocationAndOperator` 直接短路成 `0`，整条 GPS/HiGeo/PLMN 判定都不再跑。
   这是 Java 系统应用内的逻辑，纯 root 的 bind mount 够不着、重签又被禁，所以只能
-  走 hook。`esim_fix=1` 时守护进程开机后 `pm install`、`=0` 时 `pm uninstall`，
-  卸载模块也会一并卸掉它。
-- **一次性手动步骤**：在 LSPosed 管理器里把「eSIM 围栏去除」模块**启用一次**
-  （勾选作用域已预置 `com.hihonor.esimservice`，`staticScope=true`）。启用后重启
-  该应用进程或重启手机，hook 才注入。面板状态行会提示这一步。
+  走 hook。`esim_fix` / `para_reboot_fix` / `ota_check_fix` / `fingerprint_vibrate`
+  任一为 1 时守护进程开机后 `pm install`，全关时 `pm uninstall`，卸载模块也会一并卸掉它。
+- **一次性手动步骤**：在 LSPosed 管理器里把「系统修复 Hook (HonorSchedulerUnlock)」
+  模块**启用一次**（作用域已预置 `com.hihonor.esimservice`、`com.hihonor.ouc` 与
+  `com.android.systemui`，
+  `staticScope=true`）。启用后重启对应应用进程或重启手机，hook 才注入。面板状态
+  行会提示这一步。
 - 类名 `e` / 方法名 `checkLocationAndOperator` 按此固件构建钉死；固件升级混淆漂移
   时 hook 会记一条 ERROR 日志（`obfuscation drift`）并放行原逻辑，不会崩。
 - **关于「切换不了 / System busy」**：纯切换（profile 详情页的 Enable 开关）走
@@ -380,12 +395,169 @@ profileMcc≠460）：area==1（境外）才放行返回 0，area==0（境内）
   下载/激活流程（受围栏门控，本开关已修）；若确为纯 Enable 切换失败，需抓
   `result=` 码再定位，目前未拍板。
 
+## 参数更新与 OTA 完成去自动重启（`para_reboot_fix`，默认开；v2.4.7）
+
+反馈：MagicOS「参数版本」冷更新完成后弹「参数新版本已更新完成，将在 20 秒后自动
+重启设备生效」（剩 13 秒出现在界面），倒计时到 0 直接自动重启。只点「稍后」治标，
+下次冷更新仍会来。
+
+反编译设备版 HnOUC（`com.hihonor.ouc` 18.0.4.115）确认链路：冷更新成功后
+`l8.b.g(List)`（ColdResult）写 prop 并检查 `r8.a.b().e()`；该 getter 读 SharedPreferences
+`com.hihonor.ouc_preferences.xml` 的布尔键 `PARA_IS_FROM_DIALOG_UPDATE`（粘性 true，
+多处手动弹窗/列表/通知动作会 `T(true)` 写入）。为 true 时走 `a8.f.a(DialogType.COUNTDOWN).i(ctx)`
+→ `a8.e` 倒数对话框（`f161c=20`，每秒减一，<=0 调 `a5.f.a(ctx)`）→ `PowerHelper`
+异步 `PowerManager.reboot("ota")`；为 false 时只发 `NotifyType.RESTART` 通知，由用户
+自己点重启。
+
+- **修法 ① 参数冷更新**：同一个内置 libxposed hook APK 加挂 `com.hihonor.ouc`
+  作用域，在 `MainHook` 里 hook `r8.a.e()` 的布尔返回值恒为 `false`（只改该键的
+  读取），冷更新只发 `RESTART` 通知，不弹 20 秒倒数对话框。
+- **修法 ② OTA/VAB 完成自动重启**：同一 APK 再加一组线程局部护栏（`otaAutoFlow`）：
+  1. `a5.f.a(Context)`（PowerHelper，唯一 `PowerManager.reboot("ota")` 落点）：护栏
+     为 true 时跳过 reboot，其余情况原样执行；
+  2. `kh.p.C(String)`：来源为 `auto`（VAB 倒计时超时等）或 `nightupdate`（夜间升级）
+     时置护栏后继续执行其清理逻辑，只让内部 `a5.f.a` 的 reboot 被跳过；
+  3. `kh.p.E(String)`：仅在护栏内整次拦截其误传的 `"manul"`（`z6.a.m()` 强制升级
+     分支；因 `E` 在融合更新开启时会转异步 `k3.y`，护栏内直接拦截最稳，且手动点击
+     的 `"manul"` 不在护栏内不受影响）；
+  4. `z6.a.m()`（ManualUpgradeManager#handleVabReboot，热安装完成后的 VAB 收尾）与
+     `a7.a.a()`（DirectReboot，直装完成后的重启路径）：置护栏包裹整段调用，保留状态
+     更新/清理，只跳过最后的重启（`m()` 锁定分支的 `E("manul")` 由第 3 条直接拦截）；
+  5. 手动重启按钮、通知栏「立即重启」、回滚、YOYO 指令、`a8.n` 回滚回调等不处于护栏
+     内，`kh.p.C("manul")`/`kh.p.E("manul")` 与 `a5.f.a` 全部放行；恢复模式重启
+     `a5.f.c(Context)`（进 recovery 安装）未动；COTA 的 `g7.k.C` 与手动「重启安装」
+     共用同一函数、`g7.j` 20 秒自动安装对话框点击/超时也走同一路径，无法可靠区分，
+     保守未碰。参数更新倒计时弹窗因 ① 已不再出现。 125 的 66MB 系统重要补丁包（hotpatch/cold patch）安装完成后调用 `w6.e.B()`（InstallUtils 的 `countdown_dialog` 20 秒倒计时，超时调 `kh.p.E("auto")`），v1.5.0 起直接跳过 `w6.e.B()`，不弹倒计时也不自动重启（需要重启时由用户从 root 管理器手动重启），`kh.p.E` 的 auto 来源也一并纳入护栏。
+  `para_reboot_fix=1`（默认）时守护进程开机后 `pm install -r` 该 APK，面板可随时改回 0；
+  一次性在 LSPosed 管理器把「系统修复 Hook (HonorSchedulerUnlock)」启用一次并重启
+  HnOUC 进程生效（作用域已预置 `com.hihonor.esimservice` + `com.hihonor.ouc` +
+  `com.android.systemui`）。
+- **设计边界**：类名/方法名（`r8.a` / `kh.p` / `z6.a` / `a7.a` / `a5.f`）按此固件
+  混淆名钉死，固件漂移时每个 hook 独立打 ERROR 日志并放行原逻辑，不会崩也不会互相
+  阻断。COTA 流程与 recovery 重启刻意保留原样，以免误伤用户主动「重启安装」。
+- 实测：LSPosed verbose 日志可见 `com.hihonor.ouc` 与 `com.hihonor.characterupdateservice`
+  两个进程均 `hook installed: com.hihonor.ouc/r8.a.e -> false` 及
+  `hook installed: OTA auto-restart guards (kh.p.C/E, z6.a.m, a7.a.a, a5.f.a; manual restart untouched)`；
+  已把设备上残留的 `PARA_IS_FROM_DIALOG_UPDATE=true` 重置为 `false` 作兜底。
+  真实参数冷更新/OTA 完成时是否无自动重启、以及手动重启按钮是否正常，需真机复验。
+
+## 指纹解锁成功短震动（`fingerprint_vibrate`，默认开；v2.4.7）
+
+需求来自同作者的 HonorMarketTamer（「指纹解锁成功时短震动」）。先核对设备当前
+MagicOS 11（11.0.0.117）的 SystemUI 反编译与资源：系统原生**没有**指纹解锁成功震动，
+只有「指纹识别失败时振动」——`KeyguardUpdateMonitor` 在 `onAuthenticationFailed` /
+`onAuthenticationError` 路径调 `HwAbsVibrateEx.getVibrator().setFingerUnlockFailHwVibrator()`，
+受 secure 设置 `fingerprint_failure_vibrating_reminder_db`（默认 1）控制；成功路径
+`onFingerprintAuthenticated(int,int)`、`HwFingerprintUnlockController`、
+`FingerprintUnlockController`、`KeyguardViewMediator`、`BiometricUnlockController`
+均无震动调用；Settings/SystemUI 资源中也没有对应的成功震动开关或文案（Settings 里
+只有「指纹识别失败时振动」「熄屏下，指纹解锁失败时振动」）。
+
+- 修法：复用内置 libxposed hook APK（`esimhook/esimfix.apk`，v1.8.0），不再新装第二个
+  LSPosed 模块。`MainHook` 新增 `com.android.systemui` 作用域分支，hook
+  `com.android.keyguard.KeyguardUpdateMonitor#onFingerprintAuthenticated(int,int)`：
+  先 `chain.proceed()` 放行系统解锁流程，返回后取自实例 `mContext`，反射
+  `getSystemService("vibrator_manager")` → `getDefaultVibrator()` →
+  `VibrationEffect.createOneShot(20, -1)` → `vibrate(effect)`；失败则兜底旧
+  `vibrator` 服务 `vibrate(long[]{0,20}, int[]{-1})`。全程 `try/catch` 静默降级，
+  震动失败只打 WARN 日志，不影响解锁（与 HonorMarketTamer 的 `FingerprintVibration`
+  同一锚点与逻辑；`KeyguardUpdateMonitor` 是成功回调入口，失败/错误走另外的回调）。
+- 开关：`fingerprint_vibrate=1`（默认开）。面板切换写入 conf 后由守护进程同步到
+  `persist.sys.hsu_fp_vibrate`（0/1）；hook 每次解锁时读取该属性决定是否震动，所以
+  面板开关无需重启 SystemUI 或手机即可生效。`uninstall.sh` 会删除该属性。
+- hook APK 安装条件扩为 `esim_fix` / `para_reboot_fix` / `ota_check_fix` /
+  `fingerprint_vibrate` 任一为 1；四个都关时 `pm uninstall`。APK 的 `scope.list`
+  现包含 `com.hihonor.esimservice` / `com.hihonor.ouc` / `com.android.systemui`。
+- **一次性手动步骤**：在 LSPosed 管理器启用「系统修复 Hook (HonorSchedulerUnlock)」
+  并确认作用域勾选 `com.android.systemui`（`staticScope=true` 已预置；若模块此前已启用，
+  APK 升级后 LSPosed 未自动补上新作用域时需手动勾选一次），然后重启 SystemUI 进程或
+  重启手机。真实指纹解锁震动需在设备上由用户用手指实测确认。
+
+## 一键解锁（`unlock/apply.sh`，WebUI「解锁/OTA」页）
+
+面向已取得临时 root（GhostKey / GhostLock 等）的荣耀 Magic8 Pro Air（LDY-AN00 / `HNLDY-M` /
+`mt6993`）的全版本一键双槽解锁（MagicOS 10/11 通用，出厂版本至今均可用；已实测
+`11.0.0.110` / `11.0.0.117`）：**不开 misc 切槽、不进 fastboot**，在 Android 正常开机状态下
+把解锁版 `preloader` + `lk` 一次性写入对槽与活动槽。不按系统版本白名单拦截，预检以机型/设备/
+平台、misc 现场、分区几何与镜像 sha256 为准。
+
+- **写入顺序**：对槽 `lk` → 对槽 `preloader` → 活动槽 `lk` → 活动槽 `preloader`；
+  每步 `dd conv=fsync` 后整分区读回比对大小与 sha256。
+- **备份与回滚**：写前把要改的分区备份到 `/data/local/tmp/honor_unlock_kit/backup/<分区>.<sha前12位>.img`
+  （同 sha 的既有备份会复用并再次校验）；任一步读回校验失败，按活动槽 preloader →
+  活动槽 lk → 对槽 preloader → 对槽 lk 的顺序从备份回滚并读回校验，然后标失败。
+- **预检**：root、机型/设备/平台/构建白名单、`sys.boot_completed=1`、电池 ≥30%、
+  临时目录可用 ≥128 MiB；读 misc 前 64K 校验 BCB 命令为空、`slot_suffix` 与活动槽一致、
+  槽位元数据 magic/版本/CRC32 正确、活动槽 `prio>0 & tries>0 & successful=1`、对槽
+  `prio` 严格低于活动槽（存在待生效切槽/OTA 时拒绝）；校验四个分区容量；
+  解压并 sha256 校验模块内置 `unlock/lk_unlocked.img.gz`（16 MiB，`44221ecc…`）与
+  `unlock/preloader_unlocked.img.gz`（8,056,832 B，`4c93eb3c…`）。
+- **写保护**：四分区先 `blockdev --setrw` 并读回 `getro`；`preloader_raw_*` 等若被
+  dm-linear 只读映射包住，校验单条 linear 表（start=0、len=分区长度/512、offset=648）后
+  `dmctl replace` 重建为可写并复查 `blockdev --getro==0` 与 `/sys/block/dm-XX/ro==0`。
+- **与 OTA 静态源哈希保护（`ota_native_fix`）的冲突**：布防后 by-name `lk*` /
+  `preloader_raw*` 被指向只读 loop（真实节点为 `.hsu-real`）。本工具若检测到虚拟化：
+  物理四分区已全是解锁镜像则直接报 `already` 不写入；否则拒绝并提示先在主页关闭
+  「OTA 静态源哈希保护」开关（关闭会恢复真实 by-name 链接），再执行一键解锁。
+- **不自动重启**：全部写完后只提示用户确认电量充足后自行重启；下次开机应出现荣耀解锁黄字。
+  重启前请勿断电、拔线。若解锁任务中途掉电/重启，`service.sh` 开机时会把残留的
+  `running` 状态清为 `failed/interrupted`。
+- **后端与状态**：WebUI 点击按钮 → `webui_ctl.sh unlock start` → `unlock/apply.sh start`
+  后台 worker 执行并把 `state/step/msg/ts` 原子写入 `/data/adb/honor_charge_unlock/unlock/status`，
+  前端每秒轮询状态直至完成/失败（避免 KSU `ksu.exec` 12 秒桥接超时）；并发任务用
+  `unlock/lock` 互斥，重复点击返回 `ERR busy`。
+
 ## 安装
 
 - KernelSU：管理器刷入 zip，或 `ksud module install honor_charge_unlock-<version>.zip`
 - Magisk：管理器刷入 zip
 - 重启后生效（`service.sh` 在开机完成后自启守护进程）
 
+## OTA 增量包校验去除、槽位写保护去除与静态源哈希保护（`ota_check_fix` / `ota_wp_fix` / `ota_native_fix`，默认开；v2.4.7）
+
+`ota_check_fix` 复用内置 libxposed hook APK（作用域 `com.hihonor.ouc`），先按 HnOUC 18.0.4.115（117）反编译锚点：
+
+- `r9.w1#x2()` 固定返回 `"upgrade"`（增量包类型），`b7(ZZ)` 固定 `true`；
+- `h0()` / `q8(String)` / `K5()` / `X4()` / `n4()` 固定 `false`，`e6()` / `f6()` 固定 `true`（OVMODE verify_fail、root hotapermit、hwinit hash、data cust、verity 判定全部放行）；
+- `r9.g3#c()` 固定 `false`（PayCenter/trustspace root 判定），`lb.j0#w(String)/o()/l()` 固定 `false`（HnUpdateService 侧副本）；
+- `DependCheckInfo` 的 VerifySuccess 字段由上述方法派生，随之全部为通过；每个方法独立 hook，固件漂移会在 LSPosed 日志里单独打 ERROR，不会互相阻断。
+
+**125 适配（`11DLDLD125C00E125`，v1.8.0 / code 11，APK sha256 `0a60fdca…`）**：从设备拉取实际 125 自带 `HnOUC.apk`（18.0.4.126）用 jadx CLI 反编译核对，并与 125 的 LSPosed 实测日志对照：
+
+- 混淆重排：`r9.g3` 在 125 变成 `ParseUtils`（与 PayCenter 无关）；PayCenter/trustspace root 判定 `isRootedByUserForPay` 的 `public static boolean c()` 搬到了 `r9.i3.c()`（HnOUC，被 `DependCheckInfo` 与 `r9.w1` 调用）和 `lb.i0.c()`（HnUpdateService 副本，被 `gk.f0` 调用），两者实现与 117 的 `r9.g3.c` 相同（`Settings.Secure.getInt(...,"is_trustspace_enabled",0)==1` + `SystemPropertiesEx.get("persist.sys.root.status")` 非空且 != `"0"` + trustspace 安装）；
+- `lb.j0.w(String)` 在 125 改名为 `lb.j0.x(String)`，逻辑不变（`h0.i(str)` 后匹配 `^verify_fail`）；同类的 `o()`/`l()` 名字与签名未变；
+- `r8.a.e`、OTA auto-restart guards、`r9.w1` 的 9 个方法、SystemUI `KeyguardUpdateMonitor#onFingerprintAuthenticated(int,int)` 在 125 日志里均已成功安装；`HnESIMService.apk`（13.0.0.128）中仍为默认包类 `e#checkLocationAndOperator(String)`；
+- 实现：保留 117 的 `r9.g3.c` / `lb.j0.w` 精确 hook，同时新增 125 精确目标 `r9.i3.c`、`lb.i0.c`、`lb.j0.x`（旧/新固件只存在其一时打 INFO `hook target absent on this build`，不报 ERROR）；两者都缺失时再走同签名扫描与平台 API 锚点兜底（`Settings.Secure.getInt` 对 `is_trustspace_enabled` 返回 0、`SystemPropertiesEx.get` 对 `persist.sys.root.status` 返回 `"0"`），日志打 `hook recovered`；`lb.j0` 无 `boolean(String)` 时打 `hook degraded` 并由已 hook 的 `r9.w1.q8` 覆盖；
+- 此前已核对 125 上相机 UW/EE 的 `ISP_param.db` / `ParameterDB_ae.db` / 相关 `.so` SHA256 与 UWA AE、metastore fps、eID 入口、SmartAE 目标偏移均未变化，沿用原参数无需改表；
+- **真机动态验证（2026-12-19 18:01，Zygisk Next 1.5.0 + LSPosed 2.2.3）**：重装 Zygisk Next 后 `System server: connected`，esimfix 1.4.1 在 SystemUI 与 HnOUC 均成功注入；`r8.a.e`、auto-restart guards、`r9.w1` 9 项、`r9.i3.c`/`lb.i0.c`/`lb.j0.x`、`lb.j0.o/l`、SystemUI 指纹 hook 全部 `hook installed`（`r9.g3.c`/`lb.j0.w` 仅 INFO absent），并已出现 `ota check bypass fired: r9.w1.x2/q8/X4/n4` 与 `r9.i3.c -> false`；开机稳定无死机（WorkSettingPro/honor_charge_unlock/tricky_store/zygisk-sui 仍禁用）。
+
+**多版本固件漂移适配（D:\magic8proair 的 `10.0.0.160` / `11.0.0.110`，兼容既有 117/125；v1.6.0 / code 9）**：从两个官方固件包提取真实文件核对并逐项补齐：
+
+- **HnOUC 10.0.0.160（23.3 MB 旧版，类名未混淆）**：新增完整 OS10 160 锚点组（`MainHook` 按 `r9.w1` 是否存在自动切换）：参数冷更新 `com.hihonor.android.hnouc.para.utils.a#f()`；重启护栏 `adapter.f#a(Context)`、`com.hihonor.hnouc.vab.util.o#D/F(String)`、`install.manager.a#m()`、`install.reboot.a#a()`、`install.e#B()` 倒计时跳过；校验旁路 `util.q1#E2`→`"upgrade"`、`#r7`→true、`#d0/#F8/#c6/#l5/#y4/#C8`→false、`#y6/#z6`→true，`basemodule.utils.f0#w/p/m`→false、`util.d3#c`/`basemodule.utils.d0#c`→false；SystemUI 指纹 hook 锚点同签名（`onFingerprintAuthenticated(int,int)`）；`HnESIMService` 1.91 MB 旧实现的位置门在默认包 `a#e(String)`，`installEsimHook` 在 `e#checkLocationAndOperator(String)` 不存在时自动回退到该锚点。全部方法名/签名已对 OS10 160 反汇编 smali 逐一核对。
+- **HnOUC 11.0.0.110（27.6 MB）**：与 117/125 同为混淆族，现有 13 项校验锚点、`r8.a.e`、重启护栏、`w6.e.B`、`r9.g3.c` + `lb.i0.c`、`lb.j0.w/o/l` 全部存在且签名一致，无需新增分支；`HnESIMService` 仍是 `e#checkLocationAndOperator(String)`。
+- **相机/原生库**：`ISP_param.db` 在 160/110/117/125 均为 `15a18414…`（EE 补丁不变）；`SmartAE.xml`/`hwbeauty*`/`facemaskconfig.xml` 在 160 与 110 逐字节一致；`ParameterDB_ae.db` 160=`8e271ec3…`、110/117/125=`8e2b793d…`（两个 pin 与 UWA 偏移均已存在且数值一致）；`libmtkcam_metastore.so` 160=`55696e2c…` 与 OS11 `8e593aff…` 的四个 fps `mov w8,#5` 偏移相同，已在 `service.sh` 新增 `UWA_SO_SHA10` 接受；`liboeminfoInf_esim.so` 160=`02fa215f…`/偏移 0x1308 与 OS11 `2a20d357…`/偏移 0x4308 两个 pin 均已在 `eidfix/apply.sh`，补丁产物 sha 逐一验证通过。
+- **UniPerf / PowerHAL**：官方固件里存在 3 套 stock 哈希：`libmtk_wrapper.so` 117/125=`71f76a93…`→补丁 `599043be…`（`libmtk_wrapper.so`）、110=`a56390a6…`→补丁 `59f21c2b…`（`libmtk_wrapper.110.so`）、160=`4825c971…`→补丁 `12c801d3…`（`libmtk_wrapper.160.so`）；`libpowerhal.so` 117/125=`914bd1a9…`→补丁 `52bb670b…`（`libpowerhal.so`）、110=`d58b1730…`→补丁 `438d7040…`（`libpowerhal.110.so`）、160=`37122914…`→补丁 `1712012a…`（`libpowerhal.160.so`）。`post-fs-data.sh` 改为按 `/vendor` 目标 stock sha256 选择对应补丁文件绑定，未识别哈希保持 off；`tools/pack.py` 已纳入六个二进制。
+- **再补 OS10 `10.0.0.170`（D:\magic8proair\字库备份_1786069602648 的 super.img）**：从 super 的逻辑分区读取确认这是 `10.0.0.170`：`/version/etc/meta.prop` 的 `ro.comp.hl.product_cust_version=LDY-AN00-CUST 10.0.0.170(C00)`、`/etc/component_version.txt=Version-LDY-AN00-000000 10.0(W.26061101)`、system build date 2026-07-08。它与 160/110 都不同：`HnOUC.apk` 23,777,164 B sha `86b388cc…`（另一套未混淆类名：`util.y1` 的 `J2/D7/j0/U8/i6/q5/D4/E6/F6/R8`、`basemodule.utils.k0` 的 `w/p/m`、`util.k3.c`/`basemodule.utils.i0.c`、`vab.util.q` 的 `E/G`、`adapter.f.a`、`install.manager.a.m`、`install.reboot.a.a`、`install.e.B`、`para.utils.a.f`；`MainHook` 用 `util.q1` 的 E2+F8 与 `util.y1` 的 J2+U8 区分 160/170 两套空壳同名类）；`HnESIMService.apk` 与 160 相同（1,912,718 B sha `1388b4b7…`，仍走 `a#e(String)` 回退）；SystemUI 58,568,916 B sha `12fbe0df…`，KUM 锚点同签名；`libpowerhal.so` 是第四套 stock `fcf898ac…`→补丁 `d6ef00b2…`（`libpowerhal.170.so`，site/偏移同 160）；`libmtk_wrapper.so`=`a56390a6…`（复用 110 补丁）、metastore=`8e593aff…`、eID=`02fa215f…`、`ISP_param.db`/`ParameterDB_ae.db`/XML 与 160 相同。APK 升至 **1.7.0/code 10**（sha256 `d18e1aa97fc51296529c1dc45684c629d72a86b137a99eb879bc617763300b4b`）。
+- **再补 OS10 `10.0.0.127`（官方全量包 v741870）**：从远端全量包 manifest 定位并用 Range 懒读取仅抓取目标文件（下载约 126 MiB 而非整分区）：`HnOUC.apk` 23,104,075 B sha `4d1f67a1…`，另一套未混淆类名：`util.p1` 的 `A2`(→`upgrade`)/`j7(ZZ)`(→true)/`Z`/`v8(String)`/`Z5`/`i5`/`v4`/`t6`/`u6`/`s8`，`basemodule.utils.a0` 的 `w(String)/p/m`，`util.c3.c` 与 `basemodule.utils.y.c`（isRootedByUserForPay），`vab.util.o.E(String)`、`install.manager.a.m()`、`install.reboot.a.a()`、`install.d.B()`、`adapter.f.a(Context)`、`para.utils.a.f()`；`MainHook` 增加 `A2`+`v8(String)` 分族识别，APK 升至 **1.8.0/code 11**（sha256 `0a60fddcaaeac6a0e8b8bf0c8eef36749f9f2dc76560e63b1ce6d0955f852043`）。`HnESIMService.apk` 1,912,210 B sha `fc2c3a50…` 仍走默认包 `a.e(String)`；SystemUI 55,036,846 B sha `3931656b…` 的 `KeyguardUpdateMonitor.onFingerprintAuthenticated(int,int)` 同签名。相机/原生：`liboeminfoInf_esim.so`=`02fa215f…` 复用既有 pin；`libmtk_wrapper.so` 新 stock `c986ebff…`→补丁 `libmtk_wrapper.127.so`（sha `74d15f3b…`）；`libpowerhal.so` 新 stock `12b3b089…`（从远端 127 vendor 镜像挂载提取确认）→补丁 `libpowerhal.127.so`（sha `0540a71d…`）；`libmtkcam_metastore.so` 新 stock `de57cf1c…` 四个 fps 立即数在 1334312/1335404/1336880/1337256（比 160 的 4 个点位统一 -1344）；`ParameterDB_ae.db` 新 stock `b24b113a…` 的 pline 311 区域与既有完全一致（新增 pin）；`ISP_param.db` 新 stock `d83c252b…`（1574 行 EE 表）生成整套 `ee_patch/127_lv{1..4}.{bin,txt,sha}`；`hwbeauty_params_lp.xml` 新增 127 原版 `camfix/hwbeauty_front_lp_orig.127.xml`（`44fa679f…`）按目标 sha 切换；`SmartAE.xml`/`facemaskconfig.xml`/`hwbeauty_params.xml` 与 160 相同。
+- **保解锁 / 分版本出厂 lk 种子**：解锁 lk 镜像本身是通杀的（`44221ecc…`，字库备份里的 `lk_a/b` 也是这个解锁镜像），但 update_engine 校验源哈希时比对的是**当前系统版本的出厂 lk**，不能用解锁 lk 当源，也不能按大版本假定通用。实测同一 OS11 内 110 与 117 的出厂 lk 已不同：110 固件 `lk.img` 7,978,480 B sha `d1e09f00…`（补零 16 MiB 后 `3b8acb35…`），117 出厂 lk 补零后 `e88fdbc4…`（其前 7,979,008 B 的 sha `58e26bd2…` 与 11-24 110→117 全量包 manifest 的 lk `new_hash` 完全一致），两者相差 201,087 字节；11-24 110→117 真机 OTA 也是用 `3b8acb35…` 作源、切槽后 reconcile 收下 `e88fdbc4…`。OS10 160 固件 `lk.img` 补零为 `cd074f70…`。因此已从固件包生成 `otafix/stock-lk.110.img.gz`（补零 sha `3b8acb35…`）与 `otafix/stock-lk.160.img.gz`（补零 sha `cd074f70…`）。官方远端全量包补齐了两个新版本：从 v741870 的 lk payload（`new_hash c377f29d…`）生成 `otafix/stock-lk.127.img.gz`（补零 sha `02990b97…`），从 v851383 的 lk payload（`new_hash 7d5ea18a…`）生成 `otafix/stock-lk.170.img.gz`（补零 sha `6ccdeb05…`，170 也实测与 160 不同）。`otafix/ota_guard.sh` 按 `ro.build.display.id` 选择：`10.0.0.127`→127、`10.0.0.160`→160、`10.0.0.170`→170、`11.0.0.110`→110，117/125 走默认 `stock-lk.img.gz` 的 `e88fdbc4…`；`tools/pack.py` 已打包全部 gz。
+- **未真机验证项**：OS10 127 / 160 / 170 与 OS11 110 的 HnOUC/eSIM hook、110/127/160/170 的补丁 `.so`、127 的相机补丁/EE 页补丁均为离线基于官方固件/远端全量包静态生成与校验（117 输入生成器输出与已上线旧二进制 sha 一致），尚未在对应固件设备上实跑。
+
+`ota_wp_fix` 由 `otafix/apply.sh` 实现（NEBUMTK 思路加固版）：
+
+- 对 `preloader_raw_a/b`、`lk_a/b` 读 `blockdev --getro`，已是 0 跳过；
+- 为 1 时先 `blockdev --setrw` 并**读回** `--getro`（dm-linear ro 映射上该调用会 rc=0 但读回仍 1，不能只看返回码）；
+- 仍为 1 且是 dm 设备时，读 `/sys/block/dm-XX/dm/name` 与 `dmctl table <name>`，用 `dmctl replace <name> <去 -ro 的同一张表>` 重建为 rw，再同时验证 `blockdev --getro`=0 与 `/sys/block/dm-XX/ro`=0；
+- 不写任何分区数据、幂等；vendor 每次开机重建 -ro 表，所以守护进程每次启动（开机/面板切换开关）都会执行并写状态 `$ST/otawp`。
+
+`ota_native_fix` 由 `otafix/ota_guard.sh` 实现（原生 update_engine 源哈希缺口）：
+
+- 背景：HnOUC 把属性 `mscw.hnouc.update_engine.up` 置 `true` 即启动原生 `update_engine`（`/system/etc/init/update_engine.rc`），它会对 OTA 清单里的源分区逐个做哈希校验，而当前槽与目标槽的 `lk` / `preloader_raw` 都已被解锁，实测会报 `Source hash from RAW device mismatched` / `kVabDownloadBlockHashMismatch (5009)`，增量无法安装。不能全局旁路该哈希——那会让 update_engine 用解锁镜像当源生成坏镜像；
+- 布防（一次性、无后台监听）：`service.sh` 在每次开机 / 开关切换时调用 `ota_guard.sh start`，脚本同步校验并装好链接后即退出——没有 logcat、FIFO、monitor 或轮询进程，运行时零额外耗电。HnOUC 置属性会立即启动 `update_engine`，所以开机预先布防是唯一无竞态的时机，布防后原地静置等 OTA 即可。当前槽 by-name `lk` / `preloader_raw` 先备份成 `.hsu-real`，再链接到捆绑出厂镜像 `otafix/stock-lk.img.gz`（解压到 `$ST/ota/stock-lk.img`，sha256 `e88fdbc4…`，16 MiB）的只读 loop；目标槽 `lk` / `preloader_raw` 链接到 scratch loop 文件 `stock-lk.next.img` / `preloader-target.img`；
+- 校验：布防前检查型号/root/槽位、出厂种子哈希、块几何、当前槽和目标槽 `lk`=解锁哈希 `44221ecc…`、`preloader`=解锁哈希 `4c93eb3c…`、loop 与链接的 SELinux 标签（逐一读回）、无 `.hsu-real` 残留；任一不符则不布防并写 `$ST/otanative`；同一 boot 内再次 `start` 只做只读校验，不改链接；
+- 硬性前提与保证：对槽的物理解锁 `lk` / `preloader_raw` 必须在切换前就留在对槽里——一旦切到锁定镜像，设备回锁后没有 root，任何“切完再补救”都不可能。这个保证在布防时就把对槽 by-name 链接指向 scratch loop 完成，整个安装期间物理对槽不会被写；失败时 guard 保持 armed 不 disarm（HnOUC 自动重试仍写 scratch），脚本中没有任何写回物理分区或切槽后恢复解锁的流程；若解锁镜像未保住，下次开机 `preflight` 只会报失败并保持关闭，不做也不尝试修复；
+- 下次开机收尾（事件驱动，无需 watcher）：`start` 发现 `state` 里的 `BOOTID` 与当前 boot 不同就做 reconcile——若活动槽已切到原目标槽且 scratch `lk` 是有效的新出厂镜像（16 MiB、非全零、非解锁哈希），把它提交为新的 `stock-lk.img` + 种子哈希；否则丢弃 scratch。随后按新槽位重新布防。物理两槽始终保持解锁镜像；
+- 同 boot 停用/卸载：`stop` 在 engine 未运行时恢复 by-name 链接（按 loop backing 校验后才 chcon/detach）；若 scratch `lk` 已是有效新出厂镜像，会存成 `stock-lk.pending.img` + 目标槽标记，下次开机仅当活动槽确实切到该目标槽才提交为种子，否则丢弃；
+- 日志 `$ST/ota/log`；不写任何分区数据；状态 `$ST/otanative`（armed/disarmed/失败原因）。
 ## 配置 `/data/adb/honor_charge_unlock/conf`
 
 ```ini
@@ -416,6 +588,11 @@ volte_fix=1               # 为在插 SIM 补 type=ims 接入点（国内外卡�
 volte_radio_cycle=1       # 首次插入 ims 行后切一次飞行模式重建数据配置
 qr_fix=1                  # 扫码场景禁用主摄 QRFUSION 6 帧融合
 esim_fix=0                # eSIM 修复合并开关（① EID 校验旁路 + ② 电子围栏去除；开=合法 eSIM 激活码添加会失败需先关并重启，② 需在 LSPosed 启用一次）
+ota_check_fix=1           # OTA 增量包校验去除（HnOUC 13 处系统状态/增量判定旁路，需内置 hook APK 在 LSPosed 启用一次）
+fingerprint_vibrate=1     # 指纹解锁成功短震 20ms（原生只有失败震动；随内置 hook APK，作用域 com.android.systemui；面板开关即时生效）
+ota_wp_fix=1              # OTA 槽位写保护去除（preloader_raw/lk 的 dm-ro 重建为 rw 并读回）
+ota_native_fix=1          # OTA 静态源哈希保护（update_engine 看到出厂 lk/preloader，不碰已解锁物理分区；一次性布防无常驻监听）
+para_reboot_fix=1         # 参数冷更新 + OTA/VAB 完成去自动重启（r8.a.e()->false；自动重启护栏 kh.p.C/E、z6.a.m、a7.a.a；手动/COTA/recovery 保留；需内置 hook APK 在 LSPosed 启用一次）
 smartae_target=185        # 主摄 SmartAE 目标（出厂 200，推荐 170-195，0=关）
 sharpen_level=2           # 主摄 EE 锐化档位（0=关/出厂，1=×1.25，2=×1.5，3=×2.0，4=×2.5）
 beauty_cut=30             # 前置磨皮/美型降幅%（出厂 0，推荐 10-50；人像与拍照页自拍均覆盖）
@@ -451,10 +628,13 @@ KernelSU 管理器 → 模块详情 → **WebUI**：
   `tcpc/caps_info` 的 PD PDO/PPS APDO 列表与内核选中的下标；
 - `action.sh proto` 主动重跑一次 SCP/FCP/PD 三协议探测并打印仲裁原文（读 `adaptor_test`
   会让内核当场重跑 1–2 秒，充电中会有扰动）。
-- 底栏两页（主页 / 相机）：主页放亮屏对抗 / 熄屏也对抗 / 启动拉满 / 禁用预加载 /
+- 底栏三页（主页 / 相机 / 解锁·OTA）：主页放亮屏对抗 / 熄屏也对抗 / 启动拉满 / 禁用预加载 /
   FCM 保活 / VPN 监控 / 区域身份三选（默认·国行·海外）/ LSPosed 系统作用域修复 /
-  第三方桌面解锁 / VoLTE 解锁 / eSIM EID 旁路 + 滑动限频档位；相机页放扫码修复 /
-  主摄测光 Target / 主摄锐化档位 / 前置美颜降幅 / 超广角长曝与 ISO 增益。
+  第三方桌面解锁 / VoLTE 解锁 / eSIM EID 旁路 / 指纹解锁成功短震动 + 滑动限频档位；
+  相机页放扫码修复 / 主摄测光 Target / 主摄锐化档位 / 前置美颜降幅 / 超广角长曝与 ISO 增益；
+  解锁/OTA 页放一键双槽解锁（页内二次确认 + 进度/结果轮询，不自动重启）与
+  参数更新/OTA 去自动重启、OTA 增量包校验去除、OTA 槽位写保护去除、OTA 静态源哈希保护
+  四个开关。
   选项说明只在本文，面板里只留控件与数值区间。
 - 面板轮询分两档：每 3 秒 `quick`（全部充电节点 + conf 回显 + 相机生效值，由一个
   awk 进程一次读完，实测 0.25 秒），每 ~15 秒 `full`（再叠加信号、VPN/FCM、eSIM

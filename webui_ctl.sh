@@ -1,6 +1,6 @@
 #!/system/bin/sh
 # Honor Charge Unlock - WebUI control bridge (called from webroot JS via ksu.exec)
-# usage: webui_ctl.sh set <key> <value> | pause | resume | restart
+# usage: webui_ctl.sh set <key> <value> | pause | resume | restart | unlock [start|status]
 MODDIR=/data/adb/modules/honor_charge_unlock
 . "$MODDIR/state.sh"
 st_init
@@ -29,7 +29,7 @@ case "$1" in
   set)
     k=$2; v=$3
     case "$k" in
-      screen_on_unlock|unlock_when_screen_off|launch_boost|disable_preload|fcm_unlock|vpn_lock|lsp_fix|thirdparty_home|volte_fix|qr_fix|esim_fix)
+      screen_on_unlock|unlock_when_screen_off|launch_boost|disable_preload|fcm_unlock|vpn_lock|lsp_fix|thirdparty_home|volte_fix|qr_fix|esim_fix|para_reboot_fix|ota_check_fix|ota_wp_fix|ota_native_fix|fingerprint_vibrate)
         case "$v" in 0|1) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
       region_mode)
         case "$v" in default|cn|overseas) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
@@ -80,6 +80,30 @@ case "$1" in
   restart)
     do_restart
     echo "OK restarted" ;;
+  unlock)
+    # One-click dual-slot unlock (unlock/apply.sh). WebUI exec is normally root
+    # under KSU; for temporary root (GhostLock/GhostKey) re-exec through su once
+    # if the bridge runs unprivileged.
+    sub=${2:-start}
+    case "$sub" in start|status) ;; *) echo "ERR bad unlock command"; exit 1 ;; esac
+    if [ "$(id -u 2>/dev/null)" != "0" ]; then
+      for rsu in su /data/local/tmp/su; do
+        if [ -x "$rsu" ] || command -v "$rsu" >/dev/null 2>&1; then
+          if "$rsu" -c 'id -u' 2>/dev/null | grep -qx 0; then
+            exec "$rsu" -c "sh '$MODDIR/webui_ctl.sh' unlock $sub"
+          fi
+        fi
+      done
+      echo "ERR not_root"
+      exit 1
+    fi
+    case "$sub" in
+      start) sh "$MODDIR/unlock/apply.sh" start ;;
+      status)
+        for f in state step msg ts; do
+          [ -f "$ST/unlock/status" ] && sed -n "s/^$f=//p" "$ST/unlock/status" | head -n 1
+        done ;;
+    esac ;;
   *)
-    echo "usage: webui_ctl.sh set <key> <value> | pause | resume | restart" ;;
+    echo "usage: webui_ctl.sh set <key> <value> | pause | resume | restart | unlock [start|status]" ;; 
 esac

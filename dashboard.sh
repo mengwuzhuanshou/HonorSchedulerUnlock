@@ -172,6 +172,11 @@ CONF_THIRDPARTY_HOME|$CONF|thirdparty_home
 CONF_VOLTE_FIX|$CONF|volte_fix
 CONF_QR_FIX|$CONF|qr_fix
 CONF_ESIM_FIX|$CONF|esim_fix
+CONF_PARA_REBOOT_FIX|$CONF|para_reboot_fix
+CONF_OTA_CHECK_FIX|$CONF|ota_check_fix
+CONF_FP_VIBRATE|$CONF|fingerprint_vibrate
+CONF_OTA_WP_FIX|$CONF|ota_wp_fix
+CONF_OTA_NATIVE_FIX|$CONF|ota_native_fix
 CONF_SMARTAE_TARGET|$CONF|smartae_target
 CONF_SHARPEN_LVL|$CONF|sharpen_level
 CONF_BEAUTY_CUT|$CONF|beauty_cut
@@ -185,6 +190,12 @@ VOLTE_STATE|$ST/volte|l
 QR_STATE|$ST/qr|l
 EID_STATE|$ST/eid|l
 ESIMHOOK_STATE|$ST/esimhook|l
+OTA_WP_STATE|$ST/otawp|l
+OTA_NATIVE_STATE|$ST/otanative|l
+UNLOCK_STATE|$ST/unlock/status|state
+UNLOCK_STEP|$ST/unlock/status|step
+UNLOCK_MSG|$ST/unlock/status|msg
+UNLOCK_TS|$ST/unlock/status|ts
 CAM_STATE|$ST/cam|l
 SHP_STATE|$ST/shp|l
 BTY_STATE|$ST/bty|l

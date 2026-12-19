@@ -16,7 +16,8 @@ import zipfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXEC = {"META-INF/com/google/android/update-binary", "customize.sh", "action.sh",
         "post-fs-data.sh", "service.sh", "dashboard.sh", "webui_ctl.sh",
-        "tph_restore.sh", "uninstall.sh", "eidfix/apply.sh", "state.sh"}# Byte-exact payloads: the shipped camera/QR override files must keep their
+        "tph_restore.sh", "uninstall.sh", "eidfix/apply.sh", "otafix/apply.sh",
+        "otafix/ota_guard.sh", "unlock/apply.sh", "state.sh"}# Byte-exact payloads: the shipped camera/QR override files must keep their
 # original CRLF/encoding, so they are never rewritten by an editor round-trip.
 FIXED = ["META-INF/com/google/android/update-binary",
          "META-INF/com/google/android/updater-binary",
@@ -24,14 +25,27 @@ FIXED = ["META-INF/com/google/android/update-binary",
          "service.sh", "dashboard.sh", "webui_ctl.sh", "tph_restore.sh",
          "uninstall.sh", "state.sh",
          "eidfix/apply.sh", "eidfix/patch.bin",
+         "otafix/apply.sh", "otafix/ota_guard.sh", "otafix/stock-lk.img.gz",
+         "otafix/stock-lk.110.img.gz", "otafix/stock-lk.160.img.gz",
+         "otafix/stock-lk.127.img.gz", "otafix/stock-lk.170.img.gz",
+         "unlock/apply.sh", "unlock/lk_unlocked.img.gz",
+         "unlock/preloader_unlocked.img.gz",
          "esimhook/esimfix.apk",
          "qrfix/facemaskconfig.xml", "camfix/SmartAE_back_orig.xml",
          "camfix/hwbeauty_front_orig.xml",
          "camfix/hwbeauty_front_lp_orig.xml",
+         "camfix/hwbeauty_front_lp_orig.127.xml",
          "camfix/beauty.awk",
          "webroot/index.html",
          "system/vendor/lib64/libmtk_wrapper.so",
-         "system/vendor/lib64/libpowerhal.so"]
+         "system/vendor/lib64/libmtk_wrapper.110.so",
+         "system/vendor/lib64/libmtk_wrapper.160.so",
+         "system/vendor/lib64/libmtk_wrapper.127.so",
+         "system/vendor/lib64/libpowerhal.so",
+         "system/vendor/lib64/libpowerhal.110.so",
+         "system/vendor/lib64/libpowerhal.160.so",
+         "system/vendor/lib64/libpowerhal.170.so",
+         "system/vendor/lib64/libpowerhal.127.so"]
 # EE tuning-DB page patches (v2.2.0 sharpen_level): one .bin/.txt/.sha per tier.
 # Deliberately dynamic so a tier added/removed in ee_patch/ is packaged as-is.
 FIXED += sorted(

@@ -36,11 +36,25 @@ fi
 # system directories, so bind the patched library before any vendor process can
 # dlopen it. The stock partition remains untouched.
 UNIPERF_TGT=/vendor/lib64/libmtk_wrapper.so
-UNIPERF_SRC=$MODDIR/system/vendor/lib64/libmtk_wrapper.so
+UNIPERF_DIR=$MODDIR/system/vendor/lib64
 UNIPERF_ST=$ST/uniperf_filter
-UNIPERF_STOCK_SHA=71f76a93c9107fc93f821e80291e8720ae67528122404a1f3783922bd67163ea
-if [ "$scroll_cap" != "0" ] && [ -f "$UNIPERF_SRC" ] && [ -f "$UNIPERF_TGT" ] \
-    && [ "$(sha256sum "$UNIPERF_TGT" 2>/dev/null | cut -d' ' -f1)" = "$UNIPERF_STOCK_SHA" ]; then
+# Stock libmtk_wrapper.so hash pins per shipped firmware; each has its own patched copy:
+#   71f76a93... OS11 117/125, a56390a6... OS11 110, 4825c971... OS10 160, c986ebff... OS10 127
+UNIPERF_SRC=
+if [ "$scroll_cap" != "0" ] && [ -f "$UNIPERF_TGT" ]; then
+  case "$(sha256sum "$UNIPERF_TGT" 2>/dev/null | cut -d' ' -f1)" in
+    71f76a93c9107fc93f821e80291e8720ae67528122404a1f3783922bd67163ea)
+      UNIPERF_SRC=$UNIPERF_DIR/libmtk_wrapper.so ;;
+    a56390a643a6823e8fe21071a216ebd3bf4ac827f659d83ba8aa4402055fcf08)
+      UNIPERF_SRC=$UNIPERF_DIR/libmtk_wrapper.110.so ;;
+    4825c9717905e06e32ff28cd9ed8db9ddbfa6b6575252b68b14a1100329b462d)
+      UNIPERF_SRC=$UNIPERF_DIR/libmtk_wrapper.160.so ;;
+    c986ebffa63343671b002e173c4cb5e781222559fcdb69cc4fa8ab9d2da29bb0)
+      UNIPERF_SRC=$UNIPERF_DIR/libmtk_wrapper.127.so ;;
+  esac
+  [ -n "$UNIPERF_SRC" ] && [ ! -f "$UNIPERF_SRC" ] && UNIPERF_SRC=
+fi
+if [ -n "$UNIPERF_SRC" ]; then
   chcon u:object_r:vendor_file:s0 "$UNIPERF_SRC" 2>/dev/null
   if grep -aq " $UNIPERF_TGT " /proc/mounts 2>/dev/null; then
     echo "on" > "$UNIPERF_ST" 2>/dev/null
@@ -56,11 +70,27 @@ fi
 
 # Hash-gated overlay: suppress only PowerHAL's CPU4 1.6 GHz write during touch.
 POWERHAL_TGT=/vendor/lib64/libpowerhal.so
-POWERHAL_SRC=$MODDIR/system/vendor/lib64/libpowerhal.so
+POWERHAL_DIR=$MODDIR/system/vendor/lib64
 POWERHAL_ST=$ST/powerhal_filter
-POWERHAL_STOCK_SHA=914bd1a92e679920f36adf8957e792ccaec4cc8ea283b5481034d5d38d20a13c
-if [ "$scroll_cap" != "0" ] && [ -f "$POWERHAL_SRC" ] && [ -f "$POWERHAL_TGT" ] \
-    && [ "$(sha256sum "$POWERHAL_TGT" 2>/dev/null | cut -d' ' -f1)" = "$POWERHAL_STOCK_SHA" ]; then
+# Stock libpowerhal.so hash pins per shipped firmware; each has its own patched copy:
+#   914bd1a9... OS11 117/125, d58b1730... OS11 110, 37122914... OS10 160, fcf898ac... OS10 170, 12b3b089... OS10 127
+POWERHAL_SRC=
+if [ "$scroll_cap" != "0" ] && [ -f "$POWERHAL_TGT" ]; then
+  case "$(sha256sum "$POWERHAL_TGT" 2>/dev/null | cut -d' ' -f1)" in
+    914bd1a92e679920f36adf8957e792ccaec4cc8ea283b5481034d5d38d20a13c)
+      POWERHAL_SRC=$POWERHAL_DIR/libpowerhal.so ;;
+    d58b1730f89631ba9e972618ca7343e930a7ffe756ac332b1bfaa8a75d67924a)
+      POWERHAL_SRC=$POWERHAL_DIR/libpowerhal.110.so ;;
+    3712291473ba7558c92eeea708e8310b4194ca508d2d0c6667e8c0d724423c8a)
+      POWERHAL_SRC=$POWERHAL_DIR/libpowerhal.160.so ;;
+    fcf898ac67a7b971089edb0e151633ed2e85d081302603dcb6637a334e4399d2)
+      POWERHAL_SRC=$POWERHAL_DIR/libpowerhal.170.so ;;
+    12b3b089acec1021544a243c5068411d1215766c04526085de255ebc396aef83)
+      POWERHAL_SRC=$POWERHAL_DIR/libpowerhal.127.so ;;
+  esac
+  [ -n "$POWERHAL_SRC" ] && [ ! -f "$POWERHAL_SRC" ] && POWERHAL_SRC=
+fi
+if [ -n "$POWERHAL_SRC" ]; then
   chcon u:object_r:vendor_file:s0 "$POWERHAL_SRC" 2>/dev/null
   if grep -aq " $POWERHAL_TGT " /proc/mounts 2>/dev/null; then
     echo "on" > "$POWERHAL_ST" 2>/dev/null

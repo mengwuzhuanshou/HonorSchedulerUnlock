@@ -19,6 +19,7 @@ rm -f $ST/fcm
 rm -f $ST/lsp
 rm -f $ST/volte
 rm -f $ST/qr
+rm -rf $ST/unlock
 # qr_fix: drop the bind mount; the override file itself lives in the module
 # tree (qrfix/) and disappears with the module. The stock /odm file is never
 # written, so unmounting restores the stock camera config instantly.
@@ -82,10 +83,23 @@ rm -f $ST/tph $ST/tph_orig $ST/tph.done
 umount /system/lib64/liboeminfoInf_esim.so 2>/dev/null
 rm -f $ST/eid
 rm -rf $ST/eidfix /data/adb/eidfix
-# esim_fix half 2: remove the geofence hook APK so uninstalling the module does
-# not leave an orphan LSPosed module behind. Best effort (no-op if never installed).
+# system hook APK (v2.4.0 eSIM geofence + v2.4.7 para/OTA auto-reboot): remove it so
+# uninstalling the module does not leave an orphan LSPosed module behind.
+# Best effort (no-op if never installed).
 pm uninstall com.tamer.esimfix >/dev/null 2>&1
+# fingerprint_vibrate runtime flag (read by the hook in SystemUI): drop it so an
+# uninstalled module leaves no stale property behind.
+/data/adb/ksu/bin/resetprop -d persist.sys.hsu_fp_vibrate 2>/dev/null || \
+  resetprop -d persist.sys.hsu_fp_vibrate 2>/dev/null
 rm -f $ST/esimhook
+# ota_wp_fix: the -ro dm maps are rebuilt rw until the next boot recreates
+# them from the vendor scripts; nothing persistent to undo (state goes with $ST).
+rm -f $ST/otawp
+# ota_native_fix: stop the stock-source guard and restore the by-name lk /
+# preloader links + loop labels BEFORE the state tree goes away.
+sh "${0%/*}/otafix/ota_guard.sh" "${0%/*}" stop >/dev/null 2>&1
+pkill -9 -f "[o]tafix/ota_guard.sh" 2>/dev/null
+rm -f $ST/otanative
 rm -f /data/vendor/thermal/thermal.conf
 # FCM: probe url list lives only in system_server memory; PowerGenie re-pushes
 # the stock google.com list on next boot. Restore immediately as best effort:

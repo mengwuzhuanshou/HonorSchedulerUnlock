@@ -13,7 +13,7 @@
 STG=${1:-/data/local/tmp/hcu_deploy}
 MOD=/data/adb/modules/honor_charge_unlock
 PIDF=/data/adb/honor_charge_unlock/pid
-FILES="service.sh webui_ctl.sh dashboard.sh module.prop uninstall.sh webroot/index.html camfix/beauty.awk camfix/hwbeauty_front_orig.xml camfix/SmartAE_back_orig.xml"
+FILES="service.sh webui_ctl.sh dashboard.sh module.prop uninstall.sh webroot/index.html esimhook/esimfix.apk otafix/apply.sh otafix/ota_guard.sh otafix/stock-lk.img.gz unlock/apply.sh unlock/lk_unlocked.img.gz unlock/preloader_unlocked.img.gz camfix/beauty.awk camfix/hwbeauty_front_orig.xml camfix/SmartAE_back_orig.xml"
 
 echo "== 1. stop daemon =="
 [ -f "$PIDF" ] && kill -9 "$(cat $PIDF)" 2>/dev/null
@@ -21,21 +21,29 @@ pkill -9 -f "[h]onor_charge_unlock/service.sh" 2>/dev/null
 pkill -9 -f "[A]ctivityManager:I" 2>/dev/null
 pkill -9 -f "sleep 99999999" 2>/dev/null
 pkill -9 -f "sleep 99999998" 2>/dev/null
+# stop the OTA guard monitor BEFORE replacing its script (the new service.sh
+# start re-arms it; a stale monitor would keep running old code)
+pkill -9 -f "[o]tafix/ota_guard.sh" 2>/dev/null
+pkill -9 -f "logcat -v brief -s update_engine:I HnOUC:I" 2>/dev/null
+rm -rf /data/adb/honor_charge_unlock/ota/monitor.lock 2>/dev/null
 rm -f "$PIDF"
 sleep 1
 
 echo "== 2. install =="
+mkdir -p "$MOD/esimhook" "$MOD/webroot" "$MOD/otafix" "$MOD/unlock"
 for f in $FILES; do
   [ -f "$STG/$f" ] || continue
   cp "$STG/$f" "$MOD/$f" 2>/dev/null || echo "CPFAIL $f"
 done
 mkdir -p "$MOD/ee_patch"
 cp "$STG"/ee_patch/* "$MOD/ee_patch/" 2>/dev/null
-chmod 755 "$MOD/service.sh" "$MOD/webui_ctl.sh" "$MOD/dashboard.sh" 2>/dev/null
-chmod 644 "$MOD/module.prop" "$MOD/webroot/index.html" "$MOD"/camfix/* "$MOD"/ee_patch/* 2>/dev/null
+chmod 755 "$MOD/service.sh" "$MOD/webui_ctl.sh" "$MOD/dashboard.sh" "$MOD/otafix/apply.sh" "$MOD/otafix/ota_guard.sh" "$MOD/unlock/apply.sh" 2>/dev/null
+chmod 644 "$MOD/module.prop" "$MOD/webroot/index.html" "$MOD/esimhook/esimfix.apk" "$MOD/otafix/stock-lk.img.gz" "$MOD/unlock/lk_unlocked.img.gz" "$MOD/unlock/preloader_unlocked.img.gz" "$MOD"/camfix/* "$MOD"/ee_patch/* 2>/dev/null
 restorecon -R "$MOD" 2>/dev/null
 md5sum $MOD/service.sh $MOD/webui_ctl.sh $MOD/dashboard.sh $MOD/module.prop \
-       $MOD/webroot/index.html $MOD/camfix/* $MOD/ee_patch/* 2>/dev/null
+       $MOD/webroot/index.html $MOD/esimhook/esimfix.apk $MOD/otafix/ota_guard.sh $MOD/otafix/stock-lk.img.gz \
+       $MOD/unlock/apply.sh $MOD/unlock/lk_unlocked.img.gz $MOD/unlock/preloader_unlocked.img.gz \
+       $MOD/camfix/* $MOD/ee_patch/* 2>/dev/null
 
 echo "== 3. start =="
 # The UW marker is written by the last camfix block, so waiting for it proves

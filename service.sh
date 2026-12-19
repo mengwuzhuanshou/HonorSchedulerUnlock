@@ -11,6 +11,8 @@ if st_merge_skip_active || st_merge_pending; then
 fi
 rm -f "$ST/merge_skip"
 st_init
+# One-click unlock: clear a stale "running" status left by a power loss/reboot.
+sh "$MODDIR/unlock/apply.sh" boot-reset >/dev/null 2>&1
 CONF=$ST/conf
 LOG=$ST/log
 PIDF=$ST/pid
@@ -210,11 +212,65 @@ qr_fix=1
 #       to 0, so downloading/activating a foreign eSIM profile no longer reads
 #       GPS/HiGeo and no longer needs location spoofing. Installed via pm when
 #       this switch is on, uninstalled when off. ONE-TIME: enable the module
-#       "eSIM 围栏去除" in LSPosed manager (its scope is pre-set).
+#       "系统修复 Hook (HonorSchedulerUnlock)" in LSPosed manager (its scope
+#       is pre-set).
 # OFF BY DEFAULT because half (1) also feeds the activation-code path: with the
 # EID splice on, adding a domestic-carrier eSIM by activation code fails until
 # the switch is turned off and the phone is rebooted.
 esim_fix=0
+# para_reboot_fix (v2.4.7): remove HnOUC's 20s "parameter update complete,
+# auto-restart" countdown (com.hihonor.ouc). Cold COTA parameter updates
+# (updateMode=1) finish in l8.b#g("Cold Install Success"): if pref
+# PARA_IS_FROM_DIALOG_UPDATE reads true, a8.e CountdownDialog counts 20s and
+# calls a5.f.a -> PowerManager.reboot("ota"); if false, ColdResult only sends a
+# manual RESTART notification. The pref is sticky (any manual dialog/list/
+# alarm action sets it true and later auto downloads inherit it), so cold
+# updates could auto-reboot without asking. The bundled libxposed hook (same
+# esimhook/esimfix.apk, scope com.hihonor.ouc) forces the pref reader
+# r8.a#e() to false (pinned to HnOUC 18.0.4.115), so every cold update takes
+# the notification path and the user decides when to restart. Manual restart
+# buttons, rollback and full OTA/HOTA reboot paths call a5.f.a/PowerManager
+# directly and are untouched. Installed via pm when either switch is on,
+# uninstalled when both are off; ONE-TIME: enable the hook module in LSPosed
+# manager. Default on (no polling/wakeups added).
+para_reboot_fix=1
+# ota_check_fix (v2.4.7): remove HnOUC's post-download system-state checks that
+# decide incremental vs full package and mark verify_fail (com.hihonor.ouc).
+# The hook APK (scope com.hihonor.ouc) pins r9.w1#x2() to "upgrade" and returns
+# pass for b7/h0/q8/K5/X4/n4/e6/f6, r9.g3#c() and lb.j0#w/o/l (the HnUpdateService
+# duplicate). Pinned to HnOUC 18.0.4.115; each hook logs independently on drift.
+# Installed via pm when any hook switch is on; needs the hook module enabled once
+# in LSPosed. Default on.
+ota_check_fix=1
+# fingerprint_vibrate (v2.4.7): short 20ms success vibration when the fingerprint
+# unlock succeeds. MagicOS 11 SystemUI has no native success vibration (only the
+# failure vibration setFingerUnlockFailHwVibrator, gated by the secure setting
+# fingerprint_failure_vibrating_reminder_db). The same hook APK hooks
+# com.android.systemui KeyguardUpdateMonitor#onFingerprintAuthenticated(int,int)
+# after the method returns and vibrates via VibratorManager/VibrationEffect. The
+# hook reads persist.sys.hsu_fp_vibrate at each unlock (set from this key by the
+# daemon), so toggling takes effect without restarting SystemUI. When the APK is
+# installed the hook module must be enabled with scope com.android.systemui in
+# LSPosed once. Default on (no polling/wakeups added).
+fingerprint_vibrate=1
+# ota_wp_fix (v2.4.7): remove the slot write protection applied after OTA
+# install (preloader_raw_a/b dm-linear -ro maps and lk_a/b if getro=1). Runs
+# `blockdev --setrw` + getro read-back, and when a dm-linear map stays ro uses
+# `dmctl replace <name> <table-without--ro>` then verifies both getro and sysfs
+# ro read 0 (otafix/apply.sh). No partition data is written; idempotent; vendor
+# recreates the -ro maps on boot so the daemon re-applies at each start.
+ota_wp_fix=1
+# ota_native_fix (v2.4.7): native update_engine source-hash guard. HnOUC sets
+# mscw.hnouc.update_engine.up=true -> init starts update_engine, which checks
+# the source partition hash against the OTA manifest before applying a delta.
+# Both slots carry unlocked lk/preloader, so the stock check fails (5009).
+# otafix/ota_guard.sh keeps by-name lk<cur> on a loop over the bundled stock lk
+# image and lk<tgt>/preloader_raw<tgt> on scratch loop files: update_engine sees
+# stock sources and writes new stock images into scratch files, never touching
+# the unlocked physical partitions. Success commits the new stock lk as the next
+# seed and restores links; failure keeps the guard armed for retry; hashes are
+# verified before arming, no partition data is written.
+ota_native_fix=1
 # smartae_target (v1.9.9): rear-main AE luma target, the exposure knob the
 # community asks for (reports: 过曝 / 高光压不住). Factory 200 and IDENTICAL in
 # all six smartae variants (/odm/etc/camera/smartae/back{,/aperture,/tele,/wide}
@@ -299,6 +355,7 @@ beauty_cut=30
 # camera app must be reopened (no reboot).
 uw_exp_ms=910
 uw_iso_gain=100
+fingerprint_vibrate=1
 verbose=0
 EOF
 fi
@@ -357,6 +414,18 @@ if ! grep -q '^esim_fix=' "$CONF" 2>/dev/null; then
   esac
 fi
 conf_add esim_fix 0
+conf_add para_reboot_fix 1
+conf_add ota_check_fix 1
+conf_add ota_wp_fix 1
+conf_add ota_native_fix 1
+conf_add fingerprint_vibrate 1
+# fingerprint_vibrate runtime flag: the hook reads this property per unlock
+# (SystemProperties.get, default 1) so the panel toggle lands without killing
+# SystemUI. persist.* keeps the user choice across the early boot window
+# before the daemon starts.
+FPV_PROP=persist.sys.hsu_fp_vibrate
+if [ "$fingerprint_vibrate" = "0" ]; then fpv_val=0; else fpv_val=1; fi
+[ "$(getprop "$FPV_PROP" 2>/dev/null)" != "$fpv_val" ] && setprop "$FPV_PROP" "$fpv_val" 2>/dev/null
 conf_add smartae_target 185
 # v2.2.0: sharpen_cut is retired with its HDRP-XML route. Migrate an explicit 0
 # (user had sharpening off) to the new tier 0; everything else starts at x1.5.
@@ -674,6 +743,30 @@ fi
 # Half (2): the geofence hook APK is installed/uninstalled post-boot below.
 sh "$MODDIR/eidfix/apply.sh" "$MODDIR" "$esim_fix"
 
+# ---------- OTA slot write-protection removal (v2.4.7) ----------
+# Preloader dm-linear maps are recreated -ro by the vendor on every boot, so
+# apply at each daemon start (cold boot and panel toggle). See otafix/apply.sh.
+if [ "$ota_wp_fix" = "1" ]; then
+  sh "$MODDIR/otafix/apply.sh" "$MODDIR" "$ota_wp_fix"
+  log "ota_wp_fix: $(cat "$ST/otawp" 2>/dev/null)"
+else
+  echo off > "$ST/otawp" 2>/dev/null
+fi
+
+# ---------- OTA native source-hash guard (v2.4.7) ----------
+# One-shot, no background watcher/logcat: start runs on daemon start (boot or
+# feature toggle), verifies and installs the guarded links, then exits. It must
+# run before HnOUC flips mscw.hnouc.update_engine.up=true (the property itself
+# starts update_engine), so pre-arming at boot is the race-free event. The next
+# boot reconciles the new stock seed / scratch files. See otafix/ota_guard.sh.
+if [ "$ota_native_fix" = "1" ]; then
+  sh "$MODDIR/otafix/ota_guard.sh" "$MODDIR" start
+  log "ota_native_fix: $(cat "$ST/otanative" 2>/dev/null)"
+else
+  sh "$MODDIR/otafix/ota_guard.sh" "$MODDIR" stop
+  log "ota_native_fix: off"
+fi
+
 # ---------- SmartAE exposure knob (v1.9.9): numeric, bind-mounted ----------
 # Regenerated from the pristine module copy on every daemon start, so the knob
 # is stateless: any value (including 0 = factory) is reachable without reflashing
@@ -739,6 +832,7 @@ fi
 # restart lands the new tier on the next camera open (no reboot).
 SHP_TGT=/odm/bin/crossbuild/DataSet/SQLiteModule/db/tuning_DB/calvrns_m010_ldy/ISP_param.db
 SHP_STOCK_SHA=15a18414c0c7ce5d648bf341473059da996b46426ff63ca590ad8d31c441f79b
+SHP_STOCK_SHA_127=d83c252b4394de8fad30a7b3f4e486e176ce08f5bc2c98dcb019d60cc1d60df3
 SHP_PATCH=$MODDIR/ee_patch
 SHP_DIR=$ST/camfix
 SHP_STF=$ST/shp
@@ -754,18 +848,24 @@ done
 rm -f "$SHP_DIR"/hdrp_mc_*.xml 2>/dev/null
 # unmount first: the sha gate must read the factory DB, not a previous tier
 umount "$SHP_TGT" 2>/dev/null
-if [ "$shp_lv" -ge 1 ] && [ -f "$SHP_TGT" ] && [ -f "$SHP_PATCH/lv$shp_lv.bin" ] \
-   && [ -f "$SHP_PATCH/lv$shp_lv.txt" ] && [ -f "$SHP_PATCH/lv$shp_lv.sha" ]; then
+if [ "$shp_lv" -ge 1 ] && [ -f "$SHP_TGT" ]; then
   mkdir -p "$SHP_DIR" 2>/dev/null
   SHP_GEN=$SHP_DIR/ISP_param_lv$shp_lv.db
-  if [ "$(sha256sum "$SHP_TGT" 2>/dev/null | cut -d' ' -f1)" = "$SHP_STOCK_SHA" ]; then
+  SHP_PRE=lv$shp_lv
+  SHP_SUP=0
+  case "$(sha256sum "$SHP_TGT" 2>/dev/null | cut -d' ' -f1)" in
+    "$SHP_STOCK_SHA") SHP_SUP=1 ;;
+    "$SHP_STOCK_SHA_127") SHP_SUP=1; SHP_PRE=127_lv$shp_lv ;;
+  esac
+  if [ "$SHP_SUP" = "1" ] && [ -f "$SHP_PATCH/$SHP_PRE.bin" ] \
+     && [ -f "$SHP_PATCH/$SHP_PRE.txt" ] && [ -f "$SHP_PATCH/$SHP_PRE.sha" ]; then
     cp "$SHP_TGT" "$SHP_GEN.new" 2>/dev/null
     shp_rc=0
     while read -r shp_pg shp_of; do
-      dd if="$SHP_PATCH/lv$shp_lv.bin" of="$SHP_GEN.new" bs=4096 \
+      dd if="$SHP_PATCH/$SHP_PRE.bin" of="$SHP_GEN.new" bs=4096 \
          skip="$shp_of" seek="$shp_pg" count=1 conv=notrunc 2>/dev/null || shp_rc=1
-    done < "$SHP_PATCH/lv$shp_lv.txt"
-    if [ "$shp_rc" = "0" ] && [ "$(sha256sum "$SHP_GEN.new" 2>/dev/null | cut -d' ' -f1)" = "$(cat "$SHP_PATCH/lv$shp_lv.sha" 2>/dev/null)" ]; then
+    done < "$SHP_PATCH/$SHP_PRE.txt"
+    if [ "$shp_rc" = "0" ] && [ "$(sha256sum "$SHP_GEN.new" 2>/dev/null | cut -d' ' -f1)" = "$(cat "$SHP_PATCH/$SHP_PRE.sha" 2>/dev/null)" ]; then
       mv "$SHP_GEN.new" "$SHP_GEN" 2>/dev/null
       chmod 644 "$SHP_GEN" 2>/dev/null
       # the factory DB is vendor_file (not vendor_configs_file) and the HAL
@@ -844,7 +944,12 @@ if [ "$bty_cut" -gt 0 ]; then
   mkdir -p "$BTY_DIR" 2>/dev/null
   bty_mounted=0
   bty_one "$MODDIR/camfix/hwbeauty_front_orig.xml" /odm/etc/camera/hwbeauty/front/hwbeauty_params.xml "$BTY_DIR/hwbeauty_front.xml" && bty_mounted=$((bty_mounted+1))
-  bty_one "$MODDIR/camfix/hwbeauty_front_lp_orig.xml" /odm/etc/camera/hwbeauty/front/hwbeauty_params_lp.xml "$BTY_DIR/hwbeauty_front_lp.xml" && bty_mounted=$((bty_mounted+1))
+  bty_lp_tgt=/odm/etc/camera/hwbeauty/front/hwbeauty_params_lp.xml
+  umount "$bty_lp_tgt" 2>/dev/null
+  bty_lp_orig="$MODDIR/camfix/hwbeauty_front_lp_orig.xml"
+  [ "$(sha256sum "$bty_lp_tgt" 2>/dev/null | cut -d' ' -f1)" = "44fa679f013c4aed47e4ece8198173916dc689f4ae43960b67137c354d5fbb7b" ] \
+    && bty_lp_orig="$MODDIR/camfix/hwbeauty_front_lp_orig.127.xml"
+  bty_one "$bty_lp_orig" "$bty_lp_tgt" "$BTY_DIR/hwbeauty_front_lp.xml" && bty_mounted=$((bty_mounted+1))
   if [ "$bty_mounted" -ge 1 ]; then
     echo "on $bty_cut $bty_mounted/$bty_total" > "$BTY_STF" 2>/dev/null
   else
@@ -903,15 +1008,22 @@ UWA_SO_TGT=/vendor/lib64/mt6993/libmtkcam_metastore.so
 # AE pline 311 stock sha per ROM. MagicOS 11 (11.0.0.110) rebuilt the DB but the
 # pline 311 layout is byte-identical at the same offsets (eMax@4265560=200000,
 # iso@4265568=72000, 17 anchors @4265296 - verified on the OS11 factory /odm),
-# so both pins share one patch path. metastore.so is unchanged across the two
-# ROMs (same sha), hence a single UWA_SO_SHA.
+# so both pins share one patch path. metastore.so: OS11 (110/117/125) stock
+# 8e593aff and OS10 160 stock 55696e2c both carry the same four `mov w8,#5` fps
+# immediates at the same offsets, so both are accepted with one offset set.
 UWA_DB_SHA=8e271ec39bf5bba14fa26e17bd0862becedb63ccf3cee8cc5cd210328b9a3732
 UWA_DB_SHA11=8e2b793d96ee384a1e346f6c2cc8ec052cbe462f0be18ec8879b7fcb0a5336fa
+UWA_DB_SHA127=b24b113aaf0a016a73a432a09a5d40ee260c157d7efb86f2e3d2b0fd7057da1c
 UWA_SO_SHA=8e593affebc3e9ce6f15ba041f75ac7204993d6d10d10f041cf961f517b7937f
+UWA_SO_SHA10=55696e2cc3492294e58c3c7d6f82607dbfb6d50b2a57ce52434de097997654f3
+UWA_SO_SHA127=de57cf1c2a39fda4b3bca9c4623bb151dc4c7ec8025e9fb44213fb9104b1be10
 UWA_DB_BASE=4265296
 UWA_DB_EMAX=4265560
 UWA_DB_ISO=4265568
 UWA_SO_OFF1=1335656
+UWA_SO_OFFS="1335656 1336748 1338224 1338600"
+UWA_SO_OFFS_127="1334312 1335404 1336880 1337256"
+uw_so_offs="$UWA_SO_OFFS"
 UWA_DIR=$ST/camfix
 UWA_DB_GEN=$UWA_DIR/uw_ae.db
 UWA_SO_GEN=$UWA_DIR/uw_metastore.so
@@ -950,8 +1062,9 @@ if [ -f "$UWA_DB_TGT" ]; then
   uw_v=$(uw_rd32 "$UWA_DB_TGT" "$UWA_DB_ISO")
   case "$uw_v" in ''|*[!0-9]*) ;; *) uw_cur_iso=$((uw_v * 100 / 72000)) ;; esac
 fi
+uw_off1=${uw_so_offs%% *}
 if [ -f "$UWA_SO_TGT" ]; then
-  uw_w=$(od -An -tx4 -j "$UWA_SO_OFF1" -N4 "$UWA_SO_TGT" 2>/dev/null | tr -d ' \n')
+  uw_w=$(od -An -tx4 -j "$uw_off1" -N4 "$UWA_SO_TGT" 2>/dev/null | tr -d ' \n')
   case "$uw_w" in
     528000a8|528000A8) uw_cur_fps=5 ;;
     52800048) uw_cur_fps=2 ;;
@@ -984,10 +1097,14 @@ if [ "$uw_match" = "0" ]; then
     umount "$UWA_SO_TGT" 2>/dev/null || umount -l "$UWA_SO_TGT" 2>/dev/null
   fi
   uw_db_ok=0; uw_so_ok=0
+  uw_so_offs="$UWA_SO_OFFS"
   uw_s=$(sha256sum "$UWA_DB_TGT" 2>/dev/null | cut -d' ' -f1)
-  case "$uw_s" in "$UWA_DB_SHA"|"$UWA_DB_SHA11") uw_db_ok=1 ;; esac
+  case "$uw_s" in "$UWA_DB_SHA"|"$UWA_DB_SHA11"|"$UWA_DB_SHA127") uw_db_ok=1 ;; esac
   uw_s=$(sha256sum "$UWA_SO_TGT" 2>/dev/null | cut -d' ' -f1)
-  [ "$uw_s" = "$UWA_SO_SHA" ] && uw_so_ok=1
+  case "$uw_s" in
+    "$UWA_SO_SHA"|"$UWA_SO_SHA10") uw_so_ok=1 ;;
+    "$UWA_SO_SHA127") uw_so_ok=1; uw_so_offs="$UWA_SO_OFFS_127" ;;
+  esac
   if [ "$uw_db_ok" != "1" ] || [ "$uw_so_ok" != "1" ]; then
     # different ROM build: factory files stay in place, report it in the panel
     uw_new="unsupported db=$uw_db_ok so=$uw_so_ok"
@@ -1028,11 +1145,11 @@ if [ "$uw_match" = "0" ]; then
       # 0x52800008 | (fps << 5), as decimals to avoid hex-arithmetic quirks
       if [ "$uw_fps" = "2" ]; then uw_word=1384120392; else uw_word=1384120360; fi
       cp -f "$UWA_SO_TGT" "$UWA_SO_GEN.new" 2>/dev/null
-      for uw_o in 1335656 1336748 1338224 1338600; do
+      for uw_o in $uw_so_offs; do
         uw_wr32 "$UWA_SO_GEN.new" "$uw_o" "$uw_word"
       done
       uw_c=0
-      for uw_o in 1335656 1336748 1338224 1338600; do
+      for uw_o in $uw_so_offs; do
         uw_w=$(od -An -tx4 -j "$uw_o" -N4 "$UWA_SO_GEN.new" 2>/dev/null | tr -d ' \n')
         [ "$uw_w" = "$(printf '%x' $uw_word)" ] && uw_c=$((uw_c + 1))
       done
@@ -1049,7 +1166,8 @@ if [ "$uw_match" = "0" ]; then
     # (content check, not /proc/mounts)
     uw_e=$(uw_rd32 "$UWA_DB_TGT" "$UWA_DB_EMAX")
     uw_j=$(uw_rd32 "$UWA_DB_TGT" "$UWA_DB_ISO")
-    uw_f=$(od -An -tx4 -j "$UWA_SO_OFF1" -N4 "$UWA_SO_TGT" 2>/dev/null | tr -d ' \n')
+    uw_off1=${uw_so_offs%% *}
+    uw_f=$(od -An -tx4 -j "$uw_off1" -N4 "$UWA_SO_TGT" 2>/dev/null | tr -d ' \n')
     uw_got_fps=0
     case "$uw_f" in
       528000a8|528000A8) uw_got_fps=5 ;;
@@ -1099,29 +1217,38 @@ sleep 10
 
 log "daemon started pid=$$"
 
-# ---------- eSIM geofence hook APK (v2.4.0, esim_fix half 2) ----------
-# The EID splice above is native; the geofence (checkLocationAndOperator) is
-# Java inside the system app com.hihonor.esimservice, unreachable by a bind
-# mount, so it ships as a libxposed hook APK. Install it when esim_fix is on,
-# remove it when off. Runs after boot_completed because pm install needs the
-# package service. Idempotent: pm path gates the install, so a daemon restart
-# (panel toggle) re-syncs without duplicating. ONE-TIME manual step: the user
-# must enable "eSIM 围栏去除" in LSPosed manager once; staticScope=true +
-# scope.list then keep com.hihonor.esimservice scoped automatically.
+# ---------- system hook APK (v2.4.0 esim geofence + v2.4.7 para/OTA reboot + OTA check + fp vibrate) ----------
+# Four fixes are Java inside system apps, unreachable by a bind mount, so they
+# ship as one libxposed hook APK: (1) eSIM geofence checkLocationAndOperator
+# inside com.hihonor.esimservice (esim_fix), (2) HnOUC r8.a.e() pref read that
+# opens the 20s countdown -> PowerManager.reboot("ota") after a cold parameter
+# update / OTA-VAB auto reboot inside com.hihonor.ouc (para_reboot_fix),
+# (3) HnOUC post-download system-state/incremental verification in r9.w1, r9.g3
+# and lb.j0 inside com.hihonor.ouc (ota_check_fix), (4) fingerprint-unlock success
+# vibration in com.android.systemui KeyguardUpdateMonitor#onFingerprintAuthenticated
+# (fingerprint_vibrate, runtime-gated by persist.sys.hsu_fp_vibrate). Install/update it when
+# any switch is on, remove it when all four are off. Runs after boot_completed
+# because pm install needs the package service. Idempotent: the installed APK
+# sha256 is compared with the payload, so a daemon restart (panel toggle)
+# re-syncs without re-installing. ONE-TIME manual step: the user must enable
+# "系统修复 Hook (HonorSchedulerUnlock)" in LSPosed manager once;
+# staticScope=true + scope.list keep all three scoped packages applied automatically.
 ESIMHOOK_PKG=com.tamer.esimfix
 ESIMHOOK_APK=$MODDIR/esimhook/esimfix.apk
 ESIMHOOK_STF=$ST/esimhook
-if [ "$esim_fix" = "1" ]; then
-  if pm path "$ESIMHOOK_PKG" >/dev/null 2>&1; then
+if [ "$esim_fix" = "1" ] || [ "$para_reboot_fix" = "1" ] || [ "$ota_check_fix" = "1" ] || [ "$fingerprint_vibrate" = "1" ]; then
+  HOOK_CUR=$(pm path "$ESIMHOOK_PKG" 2>/dev/null | sed -n 's/^package://p' | head -n 1)
+  if [ -n "$HOOK_CUR" ] && [ -f "$HOOK_CUR" ] && [ -f "$ESIMHOOK_APK" ] \
+     && [ "$(sha256sum "$HOOK_CUR" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "$ESIMHOOK_APK" 2>/dev/null | cut -d' ' -f1)" ]; then
     echo "installed" > "$ESIMHOOK_STF" 2>/dev/null
   elif [ -f "$ESIMHOOK_APK" ]; then
     cp -f "$ESIMHOOK_APK" /data/local/tmp/.esimfix.apk 2>/dev/null
     if pm install -r /data/local/tmp/.esimfix.apk >/dev/null 2>&1; then
       echo "installed-enable-in-lsposed" > "$ESIMHOOK_STF" 2>/dev/null
-      log "esim_fix: geofence hook APK installed (enable in LSPosed manager)"
+      log "hook: system hook APK installed/updated (enable in LSPosed manager)"
     else
       echo "install-failed" > "$ESIMHOOK_STF" 2>/dev/null
-      log "esim_fix: hook APK pm install failed"
+      log "hook: hook APK pm install failed"
     fi
     rm -f /data/local/tmp/.esimfix.apk 2>/dev/null
   else
@@ -1131,7 +1258,7 @@ else
   if pm path "$ESIMHOOK_PKG" >/dev/null 2>&1; then
     pm uninstall "$ESIMHOOK_PKG" >/dev/null 2>&1
     echo "uninstalled" > "$ESIMHOOK_STF" 2>/dev/null
-    log "esim_fix: geofence hook APK uninstalled"
+    log "hook: hook APK uninstalled"
   else
     echo "off" > "$ESIMHOOK_STF" 2>/dev/null
   fi
@@ -1199,6 +1326,15 @@ lb_boost_off() (
   rm -f $FG_FLAG 2>/dev/null
   [ -f "$SC_TOUCH" ] && echo 4 $FG_PMIN $scroll_cap > $NODE 2>/dev/null
 ) 9>"$NODE_LOCK"
+lb_boost_off_if_epoch() (
+  flock -x 9
+  [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || exit 0
+  echo 0 $FG_PMIN $FG_P0MAX > $NODE 2>/dev/null
+  echo 4 $FG_PMIN $FG_P4MAX > $NODE 2>/dev/null
+  echo 7 $FG_PMIN $FG_P7MAX > $NODE 2>/dev/null
+  rm -f $FG_FLAG 2>/dev/null
+  [ -f "$SC_TOUCH" ] && echo 4 $FG_PMIN $scroll_cap > $NODE 2>/dev/null
+) 9>"$NODE_LOCK"
 fg_fifo() {  # $1 = fifo path; one long-sleep holder, readers use read -t (no fork)
   [ -p "$1" ] || { rm -f "$1"; mkfifo "$1" 2>/dev/null; }
   pgrep -f "sleep 99999999" >/dev/null 2>&1 || sleep 99999999 > "$1" 2>/dev/null &
@@ -1206,26 +1342,34 @@ fg_fifo() {  # $1 = fifo path; one long-sleep holder, readers use read -t (no fo
 lb_renew() {  # $1=myepoch: re-pin every 100ms until epoch moves or ticks run out
   n=$(( ${launch_boost_ms:-2000} / 100 ))
   while [ $n -gt 0 ]; do
+    [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || return
     lb_boost_on
     read -t 0.1 x < "$FG_FIF" 2>/dev/null || :
-    [ "$(cat $LB_EPOCH 2>/dev/null)" != "$1" ] && return
+    [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || return
     n=$((n-1))
   done
-  [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] && lb_boost_off
+  # re-check the epoch inside NODE_LOCK so a stale renewal can never release a newer boost
+  lb_boost_off_if_epoch "$1"
 }
 lb_watch() {
-  fg_fifo "$FG_FIF"
-  echo 0 > "$LB_EPOCH"
-  logcat -v brief -s ActivityManager:I ActivityTaskManager:I 2>/dev/null | while read -r line; do
+  [ "$launch_boost" = "1" ] && fg_fifo "$FG_FIF"
+  [ "$launch_boost" = "1" ] && echo 0 > "$LB_EPOCH"
+  lb_active=0
+  logcat -b main -v brief -s ActivityManager:I ActivityTaskManager:I 2>/dev/null | while read -r line; do
     case "$line" in
       *"Start proc "*for\ top-activity*|*"Start proc "*for\ next-top-activity*)
-        n=$(( $(cat "$LB_EPOCH") + 1 )); echo "$n" > "$LB_EPOCH"
+        [ "$launch_boost" = "1" ] || continue
+        n=$(( $(cat $LB_EPOCH) + 1 )); echo "$n" > "$LB_EPOCH"
+        lb_active=1
         lb_boost_on
         lb_renew "$n" &
         ;;
       Displayed\ *)
-        n=$(( $(cat "$LB_EPOCH") + 1 )); echo "$n" > "$LB_EPOCH"
-        lb_boost_off
+        if [ "$launch_boost" = "1" ] && [ "$lb_active" = "1" ]; then
+          lb_active=0
+          n=$(( $(cat $LB_EPOCH) + 1 )); echo "$n" > "$LB_EPOCH"
+          lb_boost_off
+        fi
         ;;
     esac
   done

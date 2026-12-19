@@ -36,6 +36,8 @@ canvas{width:100%;height:150px;display:block}
 .legend i{display:inline-block;width:8px;height:8px;border-radius:4px;margin-right:4px}
 .note{font-size:11px;color:var(--dim);margin-top:6px}
 .err{background:#3d1a1a;color:#ff8484;border-radius:10px;padding:10px;font-size:12px}
+.warnbox{background:#3d2f14;color:var(--warn);border-radius:10px;padding:10px;font-size:12px;line-height:1.6;margin-top:8px}
+.btn2:disabled{opacity:.45}
 .tg{min-width:64px;padding:4px 14px;border-radius:18px;border:1px solid var(--line);background:var(--off);color:var(--dim);font-size:12px;font-weight:700}
 .tg.on{background:#123b2a;color:var(--ok);border-color:#1d5c40}
 .sel{background:var(--card2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:4px 8px;font-size:12px}
@@ -52,6 +54,7 @@ canvas{width:100%;height:150px;display:block}
 <body>
 <h1>Honor Scheduler Unlock <span class="chip ok" id="chipDaemon">…</span><span class="chip off" id="chipUnlock">…</span></h1>
 <div class="sub"><span id="sub">荣耀调度解锁 · MagicOS / MTK 面板</span> <span class="chip off" id="chipFcm">…</span> <span class="chip off" id="chipExec">…</span></div>
+<div class="sub" id="otaVer">OTA 适配版本：MagicOS 10 · 10.0.0.127 / 10.0.0.160 / 10.0.0.170　MagicOS 11 · 11.0.0.110 / 11.0.0.117 / 11.0.0.125</div>
 <div id="noapi" class="err" style="display:none">未检测到 KernelSU WebUI 桥接。请在 KernelSU 管理器 → 本模块 → WebUI 中打开。当前展示为演示数据。</div>
 
 <div class="page on" id="pageHome">
@@ -134,6 +137,8 @@ canvas{width:100%;height:150px;display:block}
   <div class="row"><span class="n">VoLTE解锁(自动补ims接入点, 国内外卡通用)</span><button class="tg" id="tgVolte">…</button></div>
   <div class="row"><span class="n">eSIM 修复（EID 校验旁路 + 电子围栏去除）</span><button class="tg" id="tgEid">…</button></div>
   <div class="note" id="dEidNote">—</div>
+  <div class="row"><span class="n">指纹解锁成功短震动（20ms，随内置 Hook 作用域 com.android.systemui）</span><button class="tg" id="tgFpVib">…</button></div>
+  <div class="note" id="dFpVibNote">—</div>
   <div class="row"><span class="n">滑动限频（大簇 policy4）</span><select class="sel" id="selScroll">
     <option value="0">关</option>
     <option value="900000">0.9G</option>
@@ -149,6 +154,7 @@ canvas{width:100%;height:150px;display:block}
 <div class="page" id="pageCam">
 <div class="card">
   <h2>相机</h2>
+  <div class="note" style="color:var(--warn)">以下相机项仅针对荣耀 Magic8 Pro Air（LDY-AN00）适配：MagicOS 10（10.0.0.127 / 10.0.0.160 / 10.0.0.170）与 MagicOS 11（11.0.0.110 / 11.0.0.117 / 11.0.0.125）已校验；按对应固件 sha256 校验文件，其它机型或版本哈希不匹配时不生效。</div>
   <div class="row"><span class="n">相机扫码修复(拍码糊/对焦拉锯, 重开相机生效)</span><button class="tg" id="tgQr">…</button></div>
   <div class="row"><span class="n">相机曝光抑制 · 主摄测光目标 Target<br><span style="color:var(--dim);font-size:11px">越小整体越暗、高光越不容易溢出。出厂 200 ｜ 推荐 170–195 ｜ 0 = 关闭（回到出厂）｜ 默认 185<br>低于 ~170 暗光/室内人脸会发灰闷；改完重开相机即生效，无需重启</span></span>
     <span style="display:flex;align-items:center;gap:6px"><input class="num" id="numCam" type="number" min="0" max="250" step="5" value="185"><button class="btn2" id="btnCam">应用</button></span></div>
@@ -156,7 +162,7 @@ canvas{width:100%;height:150px;display:block}
   <div class="row"><span class="n">相机锐化 · 后置主摄 EE 档位<br><span style="color:var(--dim);font-size:11px">0 = 关闭（出厂）｜1 = ×1.25｜2 = ×1.5（默认，实拍验证）｜3 = ×2.0｜4 = ×2.5<br>按 ISO 块同比增强主摄 EE 锐度，保留各块相对强弱；档位越高噪点/颗粒越明显（3/4 档未实拍标定）。改完重开相机生效，无需重启</span></span>
     <span style="display:flex;align-items:center;gap:6px"><input class="num" id="numShp" type="number" min="0" max="4" step="1" value="2"><span class="sub">档</span><button class="btn2" id="btnShp">应用</button></span></div>
   <div class="note" id="dShpNote">—</div>
-  <div class="row"><span class="n">前置美颜抑制 · 磨皮/美型降幅<br><span style="color:var(--dim);font-size:11px">降幅越大磨皮与瘦脸大眼越轻、越接近真实皮肤，太大会减弱美型、脸显宽且皮肤纹理外露。出厂 0 ｜ 推荐 10–50 ｜ 0 = 关闭（回到出厂）｜ 默认 30<br>只动前置摄像头的磨皮/美颜强度曲线，不动后置；当前仅覆盖人像模式，拍照页自拍读取的 lp 文件尚未纳入（修复中）；改完重开相机即生效，无需重启</span></span>
+  <div class="row"><span class="n">前置美颜抑制 · 磨皮/美型降幅<br><span style="color:var(--dim);font-size:11px">降幅越大磨皮与瘦脸大眼越轻、越接近真实皮肤，太大会减弱美型、脸显宽且皮肤纹理外露。出厂 0 ｜ 推荐 10–50 ｜ 0 = 关闭（回到出厂）｜ 默认 30<br>只动前置摄像头的磨皮/美颜强度曲线，不动后置；人像页与拍照页读取的两份前置文件均已覆盖；改完重开相机即生效，无需重启</span></span>
     <span style="display:flex;align-items:center;gap:6px"><input class="num" id="numBty" type="number" min="0" max="90" step="5" value="30"><span class="sub">%</span><button class="btn2" id="btnBty">应用</button></span></div>
   <div class="note" id="dBtyNote">—</div>
   <div class="row"><span class="n">超广角(0.7x)暗光长曝 · 曝光上限<br><span style="color:var(--dim);font-size:11px">0 = 关闭（回到出厂 200ms）｜默认 910ms（对齐主摄夜景总曝光 0.91s）｜范围 150–999<br>越长越亮，代价是手抖/运动模糊；200–499 走 fps2 档、500+ 走 fps1 档。改完自动重启相机 HAL，重开相机生效，无需重启</span></span>
@@ -169,7 +175,35 @@ canvas{width:100%;height:150px;display:block}
 </div>
 </div>
 
-<div class="tabs"><button class="tab on" id="tabHome">主页</button><button class="tab" id="tabCam">相机</button></div>
+<div class="page" id="pageUnlock">
+<div class="card">
+  <h2>一键解锁（临时 root · 双槽一次写入）</h2>
+  <div class="note">面向已用 GhostKey / GhostLock 等取得临时 root 的荣耀 Magic8 Pro Air（LDY-AN00，MagicOS 10/11 全版本通杀：出厂版本至今均可用，已实测 11.0.0.110 / 117）。Android 开机状态下把解锁版 lk + preloader 写入活动槽和对槽；不改 misc、不切槽、不自动重启。要求电量 ≥30%、临时目录剩余 ≥128MB；写入失败会从备份自动回滚。若 by-name 被「OTA 静态源哈希保护」虚拟化到 loop，会拒绝写入，或检测到物理两槽已解锁时直接提示无需写入。</div>
+  <div class="row"><span class="n">解锁状态</span><span class="v" id="dUnlockState">—</span></div>
+  <div class="note" id="dUnlockNote">—</div>
+  <div style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+    <button class="btn2" id="btnUnlock" style="margin-left:0;padding:8px 16px;font-size:13px;font-weight:700">一键解锁（双槽）</button>
+    <button class="btn2" id="btnUnlockConfirm" style="display:none;margin-left:0;padding:8px 16px;font-size:13px;font-weight:700;border-color:#7a2d2d;color:#ff8484">确认写入两槽</button>
+    <button class="btn2" id="btnUnlockCancel" style="display:none;margin-left:0">取消</button>
+  </div>
+  <div class="warnbox" id="dUnlockWarn" style="display:none">确认后将依次写入对槽 lk、对槽 preloader、活动槽 lk、活动槽 preloader，每次写入后整分区读回校验；任何失败自动从备份回滚。<b>写入期间请勿断电、拔线或重启</b>。完成后不会自动重启，请确认电量充足后自行重启，下次开机应出现荣耀解锁黄字。</div>
+</div>
+<div class="card">
+  <h2>OTA 相关（写入 conf 并自动重载守护）</h2>
+  <div class="note" style="color:var(--warn)">开关中的「参数/OTA 去自动重启」与「OTA 增量包校验去除」由内置 Hook APK 实现（作用域 com.hihonor.ouc），需在 LSPosed 管理器启用「系统修复 Hook (HonorSchedulerUnlock)」一次；模块更新后如未生效可重启 HnOUC 进程/手机。</div>
+  <div class="row"><span class="n">参数/OTA 更新去自动重启（冷参更新只发通知，OTA/VAB 完成不自动重启）</span><button class="tg" id="tgPara">…</button></div>
+  <div class="note" id="dParaNote">—</div>
+  <div class="row"><span class="n">OTA 增量包校验去除（HnOUC 系统状态/增量判定旁路）</span><button class="tg" id="tgOtaChk">…</button></div>
+  <div class="note" id="dOtaChkNote">—</div>
+  <div class="row"><span class="n">OTA 槽位写保护去除（preloader_raw/lk 的 dm-ro 重建为 rw 并读回校验）</span><button class="tg" id="tgOtaWp">…</button></div>
+  <div class="note" id="dOtaWpNote">—</div>
+  <div class="row"><span class="n">OTA 静态源哈希保护（update_engine 用出厂 lk/preloader 校验，解锁原槽不被改写）</span><button class="tg" id="tgOtaNat">…</button></div>
+  <div class="note" id="dOtaNatNote">—</div>
+  <div class="note">改动写入 /data/adb/honor_charge_unlock/conf 并自动重载守护，约 12 秒后全部生效。</div>
+</div>
+</div>
+
+<div class="tabs"><button class="tab on" id="tabHome">主页</button><button class="tab" id="tabCam">相机</button><button class="tab" id="tabUnlock">解锁/OTA</button></div>
 
 <div class="sub" id="foot">刷新中…</div>
 
@@ -181,6 +215,9 @@ var timer = null;
 var DASH = 'sh /data/adb/modules/honor_charge_unlock/dashboard.sh';
 var curPage = 'pageHome';
 var TICK_N = 0;
+var unlockWait = false;
+var unlockPollN = 0;
+var unlockConfirming = false;
 // dashboard.sh quick = charging + conf + camera (every 3 s); full = the same
 // plus the identity rows (registry/connectivity/pm/ss/eSIM sha) that only move
 // on a boot, SIM or adapter event. FULL_EVERY=5 keeps those at ~15 s.
@@ -251,6 +288,7 @@ function fmt(v, unit, div){
 }
 
 function chip(txt, on){ return '<span class="pchip' + (on ? ' on' : '') + '">' + txt + (on?' ✓':' ✕') + '</span>'; }
+function esc(s){ return String(s || '').replace(/[&<>]/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]; }); }
 
 function barRow(name, val, max, unit){
   var n = num(val), m = num(max) || 1;
@@ -442,6 +480,11 @@ function render(){
   tgSet('tgVolte', D.CONF_VOLTE_FIX === '1');
   tgSet('tgQr', D.CONF_QR_FIX === '1');
   tgSet('tgEid', D.CONF_ESIM_FIX === '1');
+  tgSet('tgPara', D.CONF_PARA_REBOOT_FIX === '1');
+  tgSet('tgOtaChk', D.CONF_OTA_CHECK_FIX === '1');
+  tgSet('tgFpVib', D.CONF_FP_VIBRATE === '1');
+  tgSet('tgOtaWp', D.CONF_OTA_WP_FIX === '1');
+  tgSet('tgOtaNat', D.CONF_OTA_NATIVE_FIX === '1');
   // esim_fix half 1 (EID splice): the sha read through the /system path is what
   // com.android.phone would dlopen, so "patched" proves the bind mount is live.
   var de = $('dEidNote'), es = D.EID_STATE || '', el = D.EID_LIVE || '';
@@ -464,13 +507,118 @@ function render(){
   if (D.CONF_ESIM_FIX !== '1') {
     hkHtml = '<span style="color:var(--dim)">电子围栏去除：已关闭</span>';
   } else if (hk === 'installed' || hk === 'installed-enable-in-lsposed') {
-    hkHtml = '<span style="color:var(--ok)">✓ 围栏 hook 已安装</span> <span style="color:var(--warn)">需在 LSPosed 管理器启用「eSIM 围栏去除」一次（作用域已预置 com.hihonor.esimservice）</span>';
+    hkHtml = '<span style="color:var(--ok)">✓ 围栏 hook 已安装</span> <span style="color:var(--warn)">需在 LSPosed 管理器启用「系统修复 Hook (HonorSchedulerUnlock)」一次（作用域已预置 com.hihonor.esimservice / com.hihonor.ouc / com.android.systemui）</span>';
   } else if (hk === 'install-failed' || hk === 'missing-apk') {
     hkHtml = '<span style="color:var(--warn)">围栏 hook：' + hk + '</span>';
   } else {
     hkHtml = '<span style="color:var(--dim)">围栏 hook：等待开机后安装…</span>';
   }
   de.innerHTML = eidHtml + '<br>' + hkHtml;
+  // para_reboot_fix (v2.4.7): same hook APK, scope com.hihonor.ouc. It forces
+  // HnOUC's PARA_IS_FROM_DIALOG_UPDATE reader to false so cold parameter
+  // installs take the RESTART-notification path instead of the 20s countdown.
+  var dp = $('dParaNote'), paraHtml;
+  if (D.CONF_PARA_REBOOT_FIX !== '1') {
+    paraHtml = '<span style="color:var(--dim)">参数/OTA 自动重启：已关闭</span>';
+  } else if (hk === 'installed' || hk === 'installed-enable-in-lsposed') {
+    paraHtml = '<span style="color:var(--ok)">✓ 参数/OTA 自动重启 hook 已安装</span>';
+  } else if (hk === 'install-failed' || hk === 'missing-apk') {
+    paraHtml = '<span style="color:var(--warn)">参数/OTA hook：' + hk + '</span>';
+  } else {
+    paraHtml = '<span style="color:var(--dim)">参数/OTA hook：等待开机后安装…</span>';
+  }
+  dp.innerHTML = paraHtml;
+  // ota_check_fix (v2.4.7): HnOUC post-download system verification bypass,
+  // same hook APK (scope com.hihonor.ouc).
+  var dc = $('dOtaChkNote'), otaChkHtml;
+  if (D.CONF_OTA_CHECK_FIX !== '1') {
+    otaChkHtml = '<span style="color:var(--dim)">OTA 校验去除：已关闭</span>';
+  } else if (hk === 'installed' || hk === 'installed-enable-in-lsposed') {
+    otaChkHtml = '<span style="color:var(--ok)">✓ OTA 校验去除 hook 已安装</span>';
+  } else if (hk === 'install-failed' || hk === 'missing-apk') {
+    otaChkHtml = '<span style="color:var(--warn)">OTA 校验 hook：' + hk + '</span>';
+  } else {
+    otaChkHtml = '<span style="color:var(--dim)">OTA 校验 hook：等待开机后安装…</span>';
+  }
+  dc.innerHTML = otaChkHtml;
+  // fingerprint_vibrate (v2.4.7): SystemUI hook scope com.android.systemui.
+  var df = $('dFpVibNote'), fpvHtml;
+  if (D.CONF_FP_VIBRATE !== '1') {
+    fpvHtml = '<span style="color:var(--dim)">指纹解锁成功震动：已关闭</span>';
+  } else if (hk === 'installed' || hk === 'installed-enable-in-lsposed') {
+    fpvHtml = '<span style="color:var(--ok)">✓ 指纹解锁成功震动 hook 已安装</span> <span style="color:var(--warn)">需在 LSPosed 管理器启用「系统修复 Hook (HonorSchedulerUnlock)」并勾选作用域 com.android.systemui（已启用过的模块更新后需手动勾选一次并重启 SystemUI/手机）</span>';
+  } else if (hk === 'install-failed' || hk === 'missing-apk') {
+    fpvHtml = '<span style="color:var(--warn)">指纹震动 hook：' + hk + '</span>';
+  } else {
+    fpvHtml = '<span style="color:var(--dim)">指纹震动 hook：等待开机后安装…</span>';
+  }
+  df.innerHTML = fpvHtml;
+  // ota_wp_fix (v2.4.7): slot write-protection removal state file.
+  var dw = $('dOtaWpNote'), wpState = D.OTA_WP_STATE || '', wpHtml;
+  if (D.CONF_OTA_WP_FIX !== '1') {
+    wpHtml = '<span style="color:var(--dim)">OTA 槽位写保护：已关闭（重启后由系统恢复原保护）</span>';
+  } else if (wpState.indexOf('ok ') === 0) {
+    wpHtml = '<span style="color:var(--ok)">✓ 写保护已去除</span> <span style="color:var(--dim)">' + wpState + '</span>';
+  } else if (wpState.indexOf('partial') === 0) {
+    // 与 ota_native_fix 联动：当前槽 lk 被 guard 换成只读 stock loop 是设计如此，
+    // 该只读 loop 不应也不能被 blockdev --setrw 改成 rw，不能算写保护残留。
+    var wpItems = wpState.replace(/^partial\([0-9]+\/[0-9]+\)\s*/, '').split(/\s+/);
+    var guardOn = (D.OTA_NATIVE_STATE || '').indexOf('armed') === 0;
+    var wpExpected = guardOn && wpItems.length > 0 && wpItems.every(function(it){
+      return it.indexOf('=rw') >= 0 || /^lk_[ab]=ro-fail\(\/dev\/block\/loop[0-9]+\)$/.test(it);
+    });
+    if (wpExpected) {
+      wpHtml = '<span style="color:var(--ok)">✓ 写保护已处理（当前槽 lk 为静态源哈希保护的只读 loop，属预期）</span> <span style="color:var(--dim)">' + wpState + '</span>';
+    } else {
+      wpHtml = '<span style="color:var(--warn)">写保护部分未去除：' + wpState + '</span>';
+    }
+  } else {
+    wpHtml = '<span style="color:var(--dim)">写保护：等待守护执行…</span>';
+  }
+  dw.innerHTML = wpHtml;
+  // ota_native_fix (v2.4.7): update_engine stock-source guard state file.
+  var dn = $('dOtaNatNote'), ntState = D.OTA_NATIVE_STATE || '', ntHtml;
+  if (D.CONF_OTA_NATIVE_FIX !== '1') {
+    ntHtml = '<span style="color:var(--dim)">静态源哈希保护：已关闭（解锁的 lk/preloader 会使 update_engine 报 5009）</span>';
+  } else if (ntState.indexOf('armed') === 0 || ntState.indexOf('restored-unlocked') === 0 || ntState.indexOf('reboot-pending') === 0) {
+    ntHtml = '<span style="color:var(--ok)">✓ 静态源哈希保护已布防</span> <span style="color:var(--dim)">' + ntState + '</span>';
+  } else if (ntState.indexOf('failed') >= 0 || ntState.indexOf('preflight') >= 0 || ntState.indexOf('adopt') >= 0 || ntState.indexOf('engine') >= 0) {
+    ntHtml = '<span style="color:var(--warn)">静态源哈希保护异常：' + ntState + '</span>';
+  } else {
+    ntHtml = '<span style="color:var(--dim)">静态源哈希保护：等待守护布防…</span>';
+  }
+  dn.innerHTML = ntHtml;
+  // one-click dual-slot unlock state (unlock/apply.sh status file)
+  var du = $('dUnlockState'), dun = $('dUnlockNote');
+  var us = D.UNLOCK_STATE || '', ustep = D.UNLOCK_STEP || '', umsg = D.UNLOCK_MSG || '', uts = D.UNLOCK_TS || '';
+  var stepMap = {starting:'启动任务', preflight:'预检设备/分区/misc', stage:'解压并校验镜像',
+                 backup:'备份原分区', prepare_rw:'解除写保护',
+                 write_inactive_lk:'写入对槽 lk', write_inactive_preloader:'写入对槽 preloader',
+                 write_active_lk:'写入活动槽 lk', write_active_preloader:'写入活动槽 preloader',
+                 verify:'读回校验', rollback:'回滚中', done:'完成', already:'检查完成'};
+  var unHtml, unNote;
+  if (us === 'running') {
+    unHtml = '<span style="color:var(--warn)">执行中</span>' +
+      (stepMap[ustep] ? ' <small style="color:var(--dim)">· ' + stepMap[ustep] + '</small>' : '');
+    unNote = esc(umsg || '正在执行…') + (uts ? ' <span style="color:var(--dim)">(' + esc(uts) + ')</span>' : '');
+  } else if (us === 'done' || us === 'already') {
+    unHtml = '<span style="color:var(--ok)">✓ ' + (us === 'done' ? '写入完成' : '已是解锁版') + '</span>';
+    unNote = esc(umsg || '') + (uts ? ' <span style="color:var(--dim)">· ' + esc(uts) + '</span>' : '');
+  } else if (us === 'failed') {
+    unHtml = '<span style="color:#ff8484">✗ 失败</span>' +
+      (ustep && ustep !== 'failed' ? ' <small style="color:var(--dim)">· ' + esc(stepMap[ustep] || ustep) + '</small>' : '');
+    unNote = esc(umsg || '解锁失败') + (uts ? ' <span style="color:var(--dim)">· ' + esc(uts) + '</span>' : '');
+  } else {
+    unHtml = '<span style="color:var(--dim)">未执行</span>';
+    unNote = '点击下方按钮开始；执行前还会要求二次确认。';
+  }
+  du.innerHTML = unHtml;
+  dun.innerHTML = unNote;
+  var bu = $('btnUnlock');
+  if (bu && !unlockConfirming) {
+    if (us === 'running' || unlockWait) { bu.disabled = true; bu.textContent = '执行中…'; }
+    else { bu.disabled = false; bu.textContent = '一键解锁（双槽）'; }
+  }
   // LSPosed system-scope fix: the locale mask lives only in the early-boot
   // parse window; state file shows whether the zh-CN restore has run
   var dl = $('dLsp');
@@ -694,6 +842,37 @@ function fieldHasFocus(){
   var n = document.activeElement && document.activeElement.tagName;
   return n === 'INPUT' || n === 'SELECT' || n === 'TEXTAREA';
 }
+function hideUnlockConfirm(){
+  unlockConfirming = false;
+  var w = document.getElementById('dUnlockWarn');
+  if (w) w.style.display = 'none';
+  var c = document.getElementById('btnUnlockConfirm');
+  if (c) { c.style.display = 'none'; c.disabled = false; c.textContent = '确认写入两槽'; }
+  var x = document.getElementById('btnUnlockCancel');
+  if (x) x.style.display = 'none';
+  var b = document.getElementById('btnUnlock');
+  if (b) { b.style.display = 'inline-block'; b.disabled = false; b.textContent = '一键解锁（双槽）'; }
+}
+// The WebUI exec bridge times out after 12 s; unlock/apply.sh start only spawns
+// the detached worker, so poll the status file quickly while it runs.
+function scheduleUnlockPoll(){
+  if (!unlockWait) return;
+  if (unlockPollN > 180) {
+    unlockWait = false; unlockPollN = 0;
+    var n = document.getElementById('dUnlockNote');
+    if (n) n.textContent = '等待解锁任务状态超时，请稍后刷新查看或重新打开 WebUI。';
+    return;
+  }
+  unlockPollN++;
+  setTimeout(async function(){
+    if (!unlockWait) return;
+    try { await tick(true); } catch(e){}
+    if ((D.UNLOCK_STATE || '') === 'running' && unlockWait) { scheduleUnlockPoll(); return; }
+    unlockWait = false; unlockPollN = 0;
+    hideUnlockConfirm();
+    render();
+  }, 1000);
+}
 async function tick(force){
   // nothing is on screen to update, so nothing is worth forking: a panel left in
   // the background would otherwise keep collecting every 3 seconds
@@ -709,6 +888,9 @@ async function tick(force){
     // quick rows must not blank the identity rows the last full tick proved
     else { for (var k in nd) D[k] = nd[k]; }
     render();
+    if ((D.UNLOCK_STATE || '') === 'running' && !unlockWait) {
+      unlockWait = true; unlockPollN = 0; scheduleUnlockPoll();
+    }
     // same power value as the live panel (previously assumed µA and plotted ~0)
     hist.push({p: calcBattery().pW, sc: num(D.DC_sc_IIN), hsc: num(D.DC_hsc_IIN)});
     if (hist.length > HMAX) hist.shift();
@@ -732,7 +914,7 @@ function start(){
          PC_LOCK:'en: 0, target icc: 3225000 uA, target aicr: 1000000 uA',AICR_SLOT:'?',IF_VBUS:'lvc 0 sc 0 hsc 18500',
          DAEMON:'1',TPOLICY:'1',VER:'demo',
          CONF_MAX_IIN:'20000',CONF_IFACE_LANES:'dcp',
-         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
+         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_PARA_REBOOT_FIX:'0',CONF_OTA_CHECK_FIX:'0',CONF_OTA_WP_FIX:'0',OTA_WP_STATE:'off',CONF_OTA_NATIVE_FIX:'0',OTA_NATIVE_STATE:'off',UNLOCK_STATE:'',UNLOCK_STEP:'',UNLOCK_MSG:'',UNLOCK_TS:'',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
   } else {
     tick();
     timer = setInterval(function(){ if (!document.hidden) tick(); }, 3000);
@@ -761,6 +943,44 @@ function start(){
   $('tgVolte').onclick = function(){ setKey('volte_fix', D.CONF_VOLTE_FIX === '1' ? '0' : '1', this); };
   $('tgQr').onclick = function(){ setKey('qr_fix', D.CONF_QR_FIX === '1' ? '0' : '1', this); };
   $('tgEid').onclick = function(){ setKey('esim_fix', D.CONF_ESIM_FIX === '1' ? '0' : '1', this); };
+  $('tgPara').onclick = function(){ setKey('para_reboot_fix', D.CONF_PARA_REBOOT_FIX === '1' ? '0' : '1', this); };
+  $('tgOtaChk').onclick = function(){ setKey('ota_check_fix', D.CONF_OTA_CHECK_FIX === '1' ? '0' : '1', this); };
+  $('tgFpVib').onclick = function(){ setKey('fingerprint_vibrate', D.CONF_FP_VIBRATE === '1' ? '0' : '1', this); };
+  $('tgOtaWp').onclick = function(){ setKey('ota_wp_fix', D.CONF_OTA_WP_FIX === '1' ? '0' : '1', this); };
+  $('tgOtaNat').onclick = function(){ setKey('ota_native_fix', D.CONF_OTA_NATIVE_FIX === '1' ? '0' : '1', this); };
+  $('btnUnlock').onclick = function(){
+    if (unlockWait || D.UNLOCK_STATE === 'running') return;
+    unlockConfirming = true;
+    $('dUnlockWarn').style.display = 'block';
+    this.style.display = 'none';
+    $('btnUnlockConfirm').style.display = 'inline-block';
+    $('btnUnlockConfirm').disabled = false;
+    $('btnUnlockConfirm').textContent = '确认写入两槽';
+    $('btnUnlockCancel').style.display = 'inline-block';
+  };
+  $('btnUnlockCancel').onclick = function(){ hideUnlockConfirm(); render(); };
+  $('btnUnlockConfirm').onclick = async function(){
+    var cbtn = this;
+    cbtn.disabled = true; cbtn.textContent = '提交中…';
+    var r = await ctl('unlock start');
+    if (r && r.indexOf('OK') >= 0) {
+      unlockConfirming = false;
+      $('dUnlockWarn').style.display = 'none';
+      $('btnUnlockConfirm').style.display = 'none';
+      $('btnUnlockCancel').style.display = 'none';
+      $('btnUnlock').style.display = 'inline-block';
+      $('btnUnlock').disabled = true;
+      $('btnUnlock').textContent = '执行中…';
+      D.UNLOCK_STATE = 'running'; D.UNLOCK_STEP = 'starting'; D.UNLOCK_MSG = '已启动解锁任务，正在准备…';
+      unlockWait = true; unlockPollN = 0;
+      render();
+      scheduleUnlockPoll();
+    } else {
+      cbtn.disabled = false; cbtn.textContent = '确认写入两槽';
+      var n = $('dUnlockNote');
+      if (n) n.innerHTML = '<span style="color:var(--warn)">启动失败：' + esc(r || '桥接超时、没有 root 或状态目录不可写') + '</span>';
+    }
+  };
   // SmartAE Target: clamp client-side to the same band the bridge enforces,
   // so a typo can never write a value the daemon would then silently rewrite.
   var camApply = function(btn){
@@ -810,7 +1030,7 @@ function start(){
   };
   $('btnUwIso').onclick = function(){ uwIsoApply(this); };
   $('numUwIso').onkeydown = function(e){ if (e.key === 'Enter' || e.keyCode === 13) uwIsoApply($('btnUwIso')); };
-  var pages = {tabHome:'pageHome', tabCam:'pageCam'};
+  var pages = {tabHome:'pageHome', tabCam:'pageCam', tabUnlock:'pageUnlock'};
   var showPage = function(tabId){
     curPage = pages[tabId];
     for (var t in pages){
@@ -825,6 +1045,7 @@ function start(){
   };
   $('tabHome').onclick = function(){ showPage('tabHome'); };
   $('tabCam').onclick = function(){ showPage('tabCam'); };
+  $('tabUnlock').onclick = function(){ showPage('tabUnlock'); };
   $('selScroll').onchange = function(){ setKey('scroll_cap', this.value, this); };
   $('btnPause').onclick = async function(){ await ctl(D.PAUSED === '1' ? 'resume' : 'pause'); tick(); };
   $('btnRestart').onclick = async function(){ var b = this; b.textContent = '…'; await ctl('restart'); setTimeout(function(){ b.textContent = '重启'; tick(); }, 1200); };
