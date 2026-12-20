@@ -160,7 +160,9 @@ DC_hsc_RES|$DC/direct_charger_hsc/full_path_resistance
 CONF_SCREEN_ON_UNLOCK|$CONF|screen_on_unlock
 CONF_UNLOCK_OFF|$CONF|unlock_when_screen_off
 CONF_LAUNCH_BOOST|$CONF|launch_boost
+CONF_UNLOCK_BOOST|$CONF|unlock_boost
 CONF_SCROLL_CAP|$CONF|scroll_cap
+CONF_SCROLL_CAP_MS|$CONF|scroll_cap_ms
 CONF_MAX_IIN|$CONF|max_iin
 CONF_IFACE_LANES|$CONF|iface_lanes
 CONF_DISABLE_PRELOAD|$CONF|disable_preload
@@ -176,6 +178,7 @@ CONF_PARA_REBOOT_FIX|$CONF|para_reboot_fix
 CONF_OTA_CHECK_FIX|$CONF|ota_check_fix
 CONF_FP_VIBRATE|$CONF|fingerprint_vibrate
 CONF_SPK_RESUME_FIX|$CONF|spk_resume_fix
+CONF_TOUCH_RATE_FIX|$CONF|touch_rate_fix
 CONF_OTA_WP_FIX|$CONF|ota_wp_fix
 CONF_OTA_NATIVE_FIX|$CONF|ota_native_fix
 CONF_SMARTAE_TARGET|$CONF|smartae_target
@@ -190,6 +193,7 @@ TPH_STATE|$ST/tph|l
 VOLTE_STATE|$ST/volte|l
 QR_STATE|$ST/qr|l
 SPK_STATE|$ST/spk|l
+TOUCH_RATE_STATE|$ST/touchrate|l
 EID_STATE|$ST/eid|l
 ESIMHOOK_STATE|$ST/esimhook|l
 OTA_WP_STATE|$ST/otawp|l
@@ -198,6 +202,7 @@ UNLOCK_STATE|$ST/unlock/status|state
 UNLOCK_STEP|$ST/unlock/status|step
 UNLOCK_MSG|$ST/unlock/status|msg
 UNLOCK_TS|$ST/unlock/status|ts
+PERF_STATE|$ST/perf|l
 CAM_STATE|$ST/cam|l
 SHP_STATE|$ST/shp|l
 BTY_STATE|$ST/bty|l
@@ -252,7 +257,13 @@ UW_E=$(od -An -tu4 -j 4265560 -N4 "$UW_DB" 2>/dev/null | tr -d ' \n')
 case "$UW_E" in ''|*[!0-9]*) ;; *) echo "EFF_UW_EXP=$((UW_E / 1000))" ;; esac
 UW_I=$(od -An -tu4 -j 4265568 -N4 "$UW_DB" 2>/dev/null | tr -d ' \n')
 case "$UW_I" in ''|*[!0-9]*) ;; *) echo "EFF_UW_ISO=$((UW_I * 100 / 72000))" ;; esac
+# OS11/OS10 160/170 use 1335656; OS10 127 moved the four mov immediates to
+# 1334312. Try the common offset first and fall back only when unrecognised.
 UW_W=$(od -An -tx4 -j 1335656 -N4 "$UW_SO" 2>/dev/null | tr -d ' \n')
+case "$UW_W" in
+  528000a8|528000A8|52800048|52800028) ;;
+  *) UW_W=$(od -An -tx4 -j 1334312 -N4 "$UW_SO" 2>/dev/null | tr -d ' \n') ;;
+esac
 case "$UW_W" in
   528000a8|528000A8) echo "EFF_UW_FPS=5" ;;
   52800048) echo "EFF_UW_FPS=2" ;;

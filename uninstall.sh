@@ -1,14 +1,19 @@
 #!/system/bin/sh
 . "${0%/*}/state.sh"
-(
-  flock -x 9
-  if [ -f "$ST/scroll_touch" ]; then
-    echo 4 300000 3500000 > /proc/powerhal_cpu_ctrl/perfserv_freq 2>/dev/null
-  fi
-) 9>"$ST/perfserv_freq.lock"
+# unified perfstate: restore base cluster limits before removing state (only
+# when one of our profiles may have changed them this boot)
+if [ -f "$ST/perf_state" ] || [ -f "$ST/scroll_touch" ] || [ -f /data/local/tmp/.hcu_lb_active ]; then
+  echo 0 300000 2700000 > /proc/powerhal_cpu_ctrl/perfserv_freq 2>/dev/null
+  echo 4 300000 3500000 > /proc/powerhal_cpu_ctrl/perfserv_freq 2>/dev/null
+  echo 7 300000 4210000 > /proc/powerhal_cpu_ctrl/perfserv_freq 2>/dev/null
+fi
+rm -f "$ST/perf_state" "$ST/perf_state.tmp" "$ST/perf" "$ST/scroll_touch" \
+      /data/local/tmp/.hcu_lb_active /data/local/tmp/.hcu_lb_epoch \
+      /data/local/tmp/.hcu_tick2 2>/dev/null
 pkill -9 -f "[g]etevent -lt /dev/input/event2" 2>/dev/null
 pkill -9 -f "sleep 99999998" 2>/dev/null
-rm -f "$ST/scroll_touch" /data/local/tmp/.hcu_tick2
+pkill -9 -f "sleep 99999999" 2>/dev/null
+rm -f /data/local/tmp/.hcu_tick 2>/dev/null
 # 上一版把状态散在 /data/adb 顶层，两处都清掉（$ST 里是迁移后的名字）
 rm -f /data/adb/honor_charge_unlock.* /data/adb/honor_charge_unlock_diag.txt
 rm -rf /data/adb/camfix /data/adb/qrfix
@@ -29,6 +34,11 @@ umount /odm/etc/camera/airaw/facemaskconfig.xml 2>/dev/null
 /data/adb/ksu/bin/resetprop -n ro.config.swsAlwaysActiveForSPK true 2>/dev/null || \
   resetprop -n ro.config.swsAlwaysActiveForSPK true 2>/dev/null
 rm -f $ST/spk
+# touch_rate_fix (v2.6.0): clear the TSA high-rate scenario bit (and drop the
+# state marker) before the module tree disappears; aptouch then falls back to
+# the stock 120 Hz scenario without a reboot.
+sh "${0%/*}/touchfix/apply.sh" "${0%/*}" 0 >/dev/null 2>&1
+rm -f $ST/touchrate
 # smartae_target: same mechanism - the generated file lives under $ST/camfix
 # (the stock /odm file is never written), so unmounting restores the stock AE
 # target instantly and a reboot leaves nothing behind.

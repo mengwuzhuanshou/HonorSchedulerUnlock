@@ -74,6 +74,13 @@ public class MainHook extends XposedModule {
     private static final String SYSTEMUI_PKG = "com.android.systemui";
     private static final String KUM_CLS = "com.android.keyguard.KeyguardUpdateMonitor";
     private static final String KUM_FP_AUTH = "onFingerprintAuthenticated";
+    // v2.7.0 unlock animation boost signals: KeyguardUpdateMonitor broadcasts
+    // going-away when keyguard starts dismissing (any unlock method) and
+    // dismiss-animation-finished when the transition ends.
+    private static final String KUM_GOING_AWAY = "dispatchKeyguardGoingAway";
+    private static final String KUM_DISMISS_DONE = "dispatchKeyguardDismissAnimationFinished";
+    private static final String UNLOCK_MARK_GOING = "HSU_UNLOCK_GOING_AWAY";
+    private static final String UNLOCK_MARK_DONE = "HSU_UNLOCK_DISMISS_FINISHED";
     // 指纹解锁成功震动的运行开关：守护进程按 conf fingerprint_vibrate 写入该属性，
     // hook 每次解锁时读取（未设置按默认开）。
     private static final String FP_VIB_PROP = "persist.sys.hsu_fp_vibrate";
@@ -176,6 +183,56 @@ public class MainHook extends XposedModule {
             return;
         }
         installFingerprintVibrateHook(param.getClassLoader());
+        installUnlockSignalHooks(param.getClassLoader());
+    }
+
+    /**
+     * 解锁动画满频信号（unlock_boost，v2.7.0）：只往 logcat 打一行固定标记，由守护进程
+     * 的 logcat watcher 转成三簇满频窗口。锚点：
+     *   KeyguardUpdateMonitor#dispatchKeyguardGoingAway(boolean) —— 任意解锁方式开始收起锁屏时
+     *   KeyguardUpdateMonitor#dispatchKeyguardDismissAnimationFinished() —— 解锁动画结束
+     * 不改变宿主行为；方法缺失只打 WARN 不影响其它 hook。
+     */
+    private void installUnlockSignalHooks(ClassLoader cl) {
+        Class<?> cls;
+        try {
+            cls = cl.loadClass(KUM_CLS);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "target class '" + KUM_CLS + "' not found in "
+                    + SYSTEMUI_PKG + " - unlock animation boost signal NOT installed", t);
+            return;
+        }
+        hookKumSignal(cls, KUM_GOING_AWAY, new Class<?>[]{boolean.class}, UNLOCK_MARK_GOING);
+        hookKumSignal(cls, KUM_DISMISS_DONE, new Class<?>[0], UNLOCK_MARK_DONE);
+    }
+
+    private void hookKumSignal(Class<?> cls, String methodName, Class<?>[] params, final String marker) {
+        Method m;
+        try {
+            m = cls.getDeclaredMethod(methodName, params);
+        } catch (Throwable t) {
+            log(Log.WARN, TAG, "method " + methodName + " not found on " + KUM_CLS
+                    + " - unlock signal " + marker + " skipped", t);
+            return;
+        }
+        try {
+            hook(m).setPriority(Integer.MAX_VALUE)
+                    .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(new XposedInterface.Hooker() {
+                        @Override
+                        public Object intercept(XposedInterface.Chain chain) throws Throwable {
+                            try {
+                                Log.i(TAG, marker);
+                            } catch (Throwable ignored) {
+                            }
+                            return chain.proceed();
+                        }
+                    });
+            log(Log.INFO, TAG, "hook installed: " + SYSTEMUI_PKG + "/" + KUM_CLS + "."
+                    + methodName + " -> log " + marker + " (process=" + processName + ")");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "install unlock signal hook failed: " + methodName, t);
+        }
     }
 
     /**

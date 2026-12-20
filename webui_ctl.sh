@@ -29,7 +29,7 @@ case "$1" in
   set)
     k=$2; v=$3
     case "$k" in
-      screen_on_unlock|unlock_when_screen_off|launch_boost|disable_preload|fcm_unlock|vpn_lock|lsp_fix|thirdparty_home|volte_fix|qr_fix|esim_fix|para_reboot_fix|ota_check_fix|ota_wp_fix|ota_native_fix|fingerprint_vibrate|spk_resume_fix)
+      screen_on_unlock|unlock_when_screen_off|launch_boost|unlock_boost|disable_preload|fcm_unlock|vpn_lock|lsp_fix|thirdparty_home|volte_fix|qr_fix|esim_fix|para_reboot_fix|ota_check_fix|ota_wp_fix|ota_native_fix|fingerprint_vibrate|spk_resume_fix|touch_rate_fix)
         case "$v" in 0|1) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
       region_mode)
         case "$v" in default|cn|overseas) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
@@ -46,7 +46,7 @@ case "$1" in
         case "$v" in ""|*[!0-9]*) echo "ERR bad value"; exit 1 ;; esac
         [ "$v" -gt 90 ] && v=90 ;;
       scroll_cap)
-        case "$v" in 0|700000|800000|900000) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
+        case "$v" in 0|600000|700000|800000|900000) ;; *) echo "ERR bad value"; exit 1 ;; esac ;;
       uw_exp_ms)
         # ultra-wide low-light exposure ceiling: 0 = off (factory 200ms),
         # sane band 150..999; 200-499 selects the fps2 stage, 500+ fps1
@@ -61,6 +61,15 @@ case "$1" in
       launch_boost_ms)
         case "$v" in ""|*[!0-9]*) echo "ERR bad value"; exit 1 ;; esac
         [ "$v" -gt 5000 ] && v=5000 ;;
+      page_boost_ms)
+        case "$v" in ""|*[!0-9]*) echo "ERR bad value"; exit 1 ;; esac
+        [ "$v" -gt 3000 ] && v=3000 ;;
+      unlock_boost_ms)
+        case "$v" in ""|*[!0-9]*) echo "ERR bad value"; exit 1 ;; esac
+        [ "$v" -gt 3000 ] && v=3000 ;;
+      scroll_cap_ms)
+        case "$v" in ""|*[!0-9]*) echo "ERR bad value"; exit 1 ;; esac
+        [ "$v" -gt 600000 ] && v=600000 ;;
       *) echo "ERR unknown key"; exit 1 ;;
     esac
     if grep -q "^$k=" "$CONF" 2>/dev/null; then

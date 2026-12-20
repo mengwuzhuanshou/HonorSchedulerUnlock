@@ -256,10 +256,6 @@ fi
 # Applied pre-zygote because the lib is mapped on the first SIM state change and
 # an already-mapped copy is never re-read (nothing maps it at boot on this build,
 # verified, which is why service.sh can still apply a later switch change live).
-# Only the 64-bit lib is mounted: the check runs in com.android.phone (64-bit).
-# Applied pre-zygote because the lib is mapped on the first SIM state change and
-# an already-mapped copy is never re-read (nothing maps it at boot on this build,
-# verified, which is why service.sh can still apply a later switch change live).
 # eidfix/apply.sh holds the offset, both sha pins and the full cost note.
 # v2.4.0: esim_fix replaces eid_guard. On an upgrade boot the conf may not have
 # esim_fix yet (service.sh writes the migration later); fall back to the old

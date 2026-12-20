@@ -120,7 +120,9 @@ canvas{width:100%;height:150px;display:block}
   <h2>开关（写入 conf 并自动重载守护）</h2>
   <div class="row"><span class="n">充电状态下亮屏进行电流对抗</span><button class="tg" id="tgScreen">…</button></div>
   <div class="row"><span class="n">熄屏也对抗</span><button class="tg" id="tgOff">…</button></div>
-  <div class="row"><span class="n">app启动时cpu满频率</span><button class="tg" id="tgLb">…</button></div>
+  <div class="row"><span class="n">app启动/页面跳转 满频</span><button class="tg" id="tgLb">…</button></div>
+  <div class="row"><span class="n">解锁动画期间满频（开始解锁到动画结束三簇满频）</span><button class="tg" id="tgUnlockBoost">…</button></div>
+  <div class="note" id="dUnlockBoostNote">—</div>
   <div class="row"><span class="n">禁用app预加载iaware</span><button class="tg" id="tgPre">…</button></div>
   <div class="row"><span class="n">FCM推送保活解锁(国内谷歌推送)</span><button class="tg" id="tgFcm">…</button></div>
   <div class="row"><span class="n">GMS推送·VPN 监控指示器(仅调试用)</span><button class="tg" id="tgVlock">…</button></div>
@@ -141,6 +143,8 @@ canvas{width:100%;height:150px;display:block}
   <div class="note" id="dFpVibNote">—</div>
   <div class="row"><span class="n">外放暂停→恢复破音修复（关闭 SWS 外放常驻音效，自动重启音频服务即时生效）</span><button class="tg" id="tgSpk">…</button></div>
   <div class="note" id="dSpkNote">—</div>
+  <div class="row"><span class="n">触控采样率常驻满血（本机默认 120Hz→最高 300Hz，仅触摸时生效）</span><button class="tg" id="tgTouchRate">…</button></div>
+  <div class="note" id="dTouchRateNote">—</div>
   <div class="row"><span class="n">滑动限频（大簇 policy4）</span><select class="sel" id="selScroll">
     <option value="0">关</option>
     <option value="900000">0.9G</option>
@@ -148,6 +152,7 @@ canvas{width:100%;height:150px;display:block}
     <option value="700000">0.7G</option>
     <option value="600000">0.6G</option>
   </select></div>
+  <div class="row"><span class="n">当前命中事件 profile（统一状态机）</span><span class="v" id="dPerf">—</span></div>
   <div class="row"><span class="n">守护进程</span><span><button class="btn2" id="btnPause">暂停</button><button class="btn2" id="btnRestart">重启</button></span></div>
   <div class="note" id="ctlNote">改动写入 /data/adb/honor_charge_unlock/conf 并自动重载守护，约 12 秒后全部生效。</div>
 </div>
@@ -460,6 +465,7 @@ function render(){
   tgSet('tgScreen', D.CONF_SCREEN_ON_UNLOCK === '1');
   tgSet('tgOff', D.CONF_UNLOCK_OFF === '1');
   tgSet('tgLb', D.CONF_LAUNCH_BOOST === '1');
+  tgSet('tgUnlockBoost', D.CONF_UNLOCK_BOOST === '1');
   tgSet('tgPre', D.CONF_DISABLE_PRELOAD === '1');
   tgSet('tgFcm', D.CONF_FCM_UNLOCK === '1');
   tgSet('tgVlock', D.CONF_VPN_LOCK === '1');
@@ -486,6 +492,7 @@ function render(){
   tgSet('tgOtaChk', D.CONF_OTA_CHECK_FIX === '1');
   tgSet('tgFpVib', D.CONF_FP_VIBRATE === '1');
   tgSet('tgSpk', D.CONF_SPK_RESUME_FIX === '1');
+  tgSet('tgTouchRate', D.CONF_TOUCH_RATE_FIX === '1');
   tgSet('tgOtaWp', D.CONF_OTA_WP_FIX === '1');
   tgSet('tgOtaNat', D.CONF_OTA_NATIVE_FIX === '1');
   // esim_fix half 1 (EID splice): the sha read through the /system path is what
@@ -556,6 +563,18 @@ function render(){
     fpvHtml = '<span style="color:var(--dim)">指纹震动 hook：等待开机后安装…</span>';
   }
   df.innerHTML = fpvHtml;
+  // unlock_boost (v2.7.0): SystemUI hook emits unlock animation start/end markers.
+  var dub = $('dUnlockBoostNote'), ubHtml;
+  if (D.CONF_UNLOCK_BOOST !== '1') {
+    ubHtml = '<span style="color:var(--dim)">解锁动画满频：已关闭</span>';
+  } else if (hk === 'installed' || hk === 'installed-enable-in-lsposed') {
+    ubHtml = '<span style="color:var(--ok)">✓ 解锁动画满频已启用</span> <span style="color:var(--dim)">解锁开始到动画结束三簇满频；依赖内置 Hook 作用域 com.android.systemui</span>';
+  } else if (hk === 'install-failed' || hk === 'missing-apk') {
+    ubHtml = '<span style="color:var(--warn)">解锁动画满频 Hook：' + hk + '</span>';
+  } else {
+    ubHtml = '<span style="color:var(--dim)">解锁动画满频：等待开机后安装 Hook…</span>';
+  }
+  dub.innerHTML = ubHtml;
   // spk_resume_fix (v2.5.0): speaker pause->resume swell fix state file.
   var dk = $('dSpkNote'), spkState = D.SPK_STATE || '', spkHtml;
   if (D.CONF_SPK_RESUME_FIX !== '1') {
@@ -568,6 +587,18 @@ function render(){
     spkHtml = '<span style="color:var(--dim)">外放暂停恢复增益修复：等待守护执行…</span>';
   }
   dk.innerHTML = spkHtml;
+  // touch_rate_fix (v2.6.0): TSA scenario bit 0x4 (high-rate game) state file.
+  var dt = $('dTouchRateNote'), trState = D.TOUCH_RATE_STATE || '', trHtml;
+  if (D.CONF_TOUCH_RATE_FIX !== '1') {
+    trHtml = '<span style="color:var(--dim)">触控采样率常驻：已关闭（恢复原厂 120Hz 默认）</span>';
+  } else if (trState === 'on') {
+    trHtml = '<span style="color:var(--ok)">✓ 触控高采样已常驻</span> <span style="color:var(--dim)">TSA 高采样场景已置位：本机支持档 120/180/240/300Hz，默认 120Hz→最高 300Hz；只作用于触摸期间，不触摸/息屏不增加耗电</span>';
+  } else if (trState === 'failed' || trState === 'missing') {
+    trHtml = '<span style="color:var(--warn)">触控采样率常驻：未生效（' + trState + '），等待守护重试…</span>';
+  } else {
+    trHtml = '<span style="color:var(--dim)">触控采样率常驻：等待守护执行…</span>';
+  }
+  dt.innerHTML = trHtml;
   // ota_wp_fix (v2.4.7): slot write-protection removal state file.
   var dw = $('dOtaWpNote'), wpState = D.OTA_WP_STATE || '', wpHtml;
   if (D.CONF_OTA_WP_FIX !== '1') {
@@ -827,6 +858,13 @@ function render(){
   }
   var sv = document.getElementById('selScroll');
   if (sv && document.activeElement !== sv) sv.value = D.CONF_SCROLL_CAP || '0';
+  var dpf = document.getElementById('dPerf');
+  if (dpf) {
+    var pf = D.PERF_STATE || '';
+    var pfMap = {base:'基础档', 'boost:cold':'app 冷启动满频', 'boost:page':'页面跳转/切换满频',
+                 'boost:unlock':'解锁动画满频', scroll:'滑动限频（大簇上限）', 'base+scroll':'滑动限频（大簇上限）'};
+    dpf.textContent = !pf ? '—' : ((pfMap[pf] || pf) + ' (' + pf + ')');
+  }
   var bp = document.getElementById('btnPause');
   if (bp) bp.textContent = D.PAUSED === '1' ? '恢复' : '暂停';
   $('sub').textContent = 'MagicOS / MTK 直充解锁面板' + (D.VER ? ' · ' + D.VER : '');
@@ -929,7 +967,7 @@ function start(){
          PC_LOCK:'en: 0, target icc: 3225000 uA, target aicr: 1000000 uA',AICR_SLOT:'?',IF_VBUS:'lvc 0 sc 0 hsc 18500',
          DAEMON:'1',TPOLICY:'1',VER:'demo',
          CONF_MAX_IIN:'20000',CONF_IFACE_LANES:'dcp',
-         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_PARA_REBOOT_FIX:'0',CONF_OTA_CHECK_FIX:'0',CONF_OTA_WP_FIX:'0',OTA_WP_STATE:'off',CONF_OTA_NATIVE_FIX:'0',OTA_NATIVE_STATE:'off',CONF_SPK_RESUME_FIX:'0',SPK_STATE:'off',UNLOCK_STATE:'',UNLOCK_STEP:'',UNLOCK_MSG:'',UNLOCK_TS:'',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
+         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_PARA_REBOOT_FIX:'0',CONF_OTA_CHECK_FIX:'0',CONF_OTA_WP_FIX:'0',OTA_WP_STATE:'off',CONF_OTA_NATIVE_FIX:'0',OTA_NATIVE_STATE:'off',CONF_LAUNCH_BOOST:'0',CONF_UNLOCK_BOOST:'0',PERF_STATE:'base',CONF_SPK_RESUME_FIX:'0',SPK_STATE:'off',CONF_TOUCH_RATE_FIX:'0',TOUCH_RATE_STATE:'off',UNLOCK_STATE:'',UNLOCK_STEP:'',UNLOCK_MSG:'',UNLOCK_TS:'',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
   } else {
     tick();
     timer = setInterval(function(){ if (!document.hidden) tick(); }, 3000);
@@ -947,6 +985,7 @@ function start(){
   $('tgScreen').onclick = function(){ setKey('screen_on_unlock', D.CONF_SCREEN_ON_UNLOCK === '1' ? '0' : '1', this); };
   $('tgOff').onclick = function(){ setKey('unlock_when_screen_off', D.CONF_UNLOCK_OFF === '1' ? '0' : '1', this); };
   $('tgLb').onclick = function(){ setKey('launch_boost', D.CONF_LAUNCH_BOOST === '1' ? '0' : '1', this); };
+  $('tgUnlockBoost').onclick = function(){ setKey('unlock_boost', D.CONF_UNLOCK_BOOST === '1' ? '0' : '1', this); };
   $('tgPre').onclick = function(){ setKey('disable_preload', D.CONF_DISABLE_PRELOAD === '1' ? '0' : '1', this); };
   $('tgFcm').onclick = function(){ setKey('fcm_unlock', D.CONF_FCM_UNLOCK === '1' ? '0' : '1', this); };
   $('tgVlock').onclick = function(){ setKey('vpn_lock', D.CONF_VPN_LOCK === '1' ? '0' : '1', this); };
@@ -962,6 +1001,7 @@ function start(){
   $('tgOtaChk').onclick = function(){ setKey('ota_check_fix', D.CONF_OTA_CHECK_FIX === '1' ? '0' : '1', this); };
   $('tgFpVib').onclick = function(){ setKey('fingerprint_vibrate', D.CONF_FP_VIBRATE === '1' ? '0' : '1', this); };
   $('tgSpk').onclick = function(){ setKey('spk_resume_fix', D.CONF_SPK_RESUME_FIX === '1' ? '0' : '1', this); };
+  $('tgTouchRate').onclick = function(){ setKey('touch_rate_fix', D.CONF_TOUCH_RATE_FIX === '1' ? '0' : '1', this); };
   $('tgOtaWp').onclick = function(){ setKey('ota_wp_fix', D.CONF_OTA_WP_FIX === '1' ? '0' : '1', this); };
   $('tgOtaNat').onclick = function(){ setKey('ota_native_fix', D.CONF_OTA_NATIVE_FIX === '1' ? '0' : '1', this); };
   $('btnUnlock').onclick = function(){

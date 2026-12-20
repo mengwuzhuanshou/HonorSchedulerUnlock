@@ -7,7 +7,7 @@
 
 - **充电电流对抗**：亮屏 / 熄屏全程对抗充电热限流，输入电流顶到协议上限，电池侧 ICHG 推到
   4A（BUCK 路径硬件上限），SCP / UFCS 直充满档；
-- **CPU 频率治理**：app 启动时三簇满频，真实触摸期间事件驱动限频（默认 0.8G，抬手还原）；
+- **CPU 频率治理**：app 启动/页面跳转（冷启动、热启动、页内 Activity 跳转、应用切换）满频，解锁动画期间满频，真实触摸期间事件驱动限频（默认 0.8G，抬手还原）；所有事件统一由事件窗口状态机（`perfstate.sh`，profile+TTL）调度，面板显示当前命中 profile；
 - **FCM 推送保活**：国行 ROM 谷歌连通性探测换源，防 GMS 被断网 / 断推送；
 - **VoLTE 解锁**：为缺 `ims` 接入点的运营商自动补行，国内外卡通用；
 - **第三方桌面解锁**：不依赖 LSPosed/`lsp_fix` 就能把第三方桌面设为默认（开机前几秒掩住
@@ -17,7 +17,9 @@
 - **相机修复**：扫码场景禁用 QRFUSION 多帧融合；SmartAE 曝光目标可调；主摄 MTK ISP EE 锐化档位；
   前置美颜强度可调（人像与拍照页自拍均已覆盖）；超广角 0.7x 暗光长曝/ISO 增益可调；
 - **外放暂停→恢复破音修复**（`spk_resume_fix`）：关闭被强制常驻的 Honor SWS/Xisten 外放音效
-  （`ro.config.swsAlwaysActiveForSPK=false`），消除暂停再恢复时约 100–300 ms 的起音鼓包。
+  （`ro.config.swsAlwaysActiveForSPK=false`），消除暂停再恢复时约 100–300 ms 的起音鼓包；
+- **触控采样率常驻满血**（`touch_rate_fix`）：把 TSA 高采样游戏场景位 0x4 常驻置位，
+  本机触摸扫描率由默认 120 Hz 提到项目上限 300 Hz（仅触摸期间生效，不触摸/息屏不增耗）。
 
 模块 id 仍为 `honor_charge_unlock`（配置与数据路径沿用，更名不改 id 以兼容已有安装）。
 
@@ -114,18 +116,49 @@ store +0x143c、thermal_ctx=di+0x1408），通用。`dc_iin_devs=sc,hsc`，关�
 PM-QoS min/max 票对（slot 0-3→policy0、4-6→policy4、7→policy7），last-writer-wins、
 无 TTL——续写方通吃。
 
-- **launch_boost**：信号为 ActivityManager `Start proc ... for [next-]top-activity`
-  （过滤后台拉起），结束于 `Displayed`（第一帧）或 `launch_boost_ms`（默认 2000，
-  硬顶 5000）。动作：三簇 min=max 钉满（p0 2.7G / p4 3.5G / p7 4.21G），10–30Hz
-  续写压过 perfserv 启动限频（原生 p4≤3.0G / p7≤3.5G）。
-- **scroll_cap**：阻塞读取 `/dev/input/event2` 的 `BTN_TOUCH DOWN/UP`。DOWN 时把 policy4
-  max 钳到 `scroll_cap`，UP 时还原；launch boost 期间主动让位，boost 结束若仍在触摸则补一次
-  限频。v2.4.5 起拦截 UniPerf 触摸期 4400/4402/4404/4098/4112/13121 及紧随 UP 的首个
+- **统一事件窗口状态机（`perfstate.sh`，v2.7.0）**：launch/page/unlock 满频与滑动限频不再
+  各自写节点并用文件互相让位，全部汇入一个状态文件（`$ST/perf_state`：`profile/kind/
+  touch/epoch/boot`）与一把锁。每个 profile 声明 p0/p4/p7 的 min/max 与 `allow_scroll`：
+  `base` = 3 簇 300000–2700000/3500000/4210000 且允许 scroll 层；`boost`（cold/page/unlock
+  共用，区分 kind 与 TTL）= 三簇 min=max 且不允许 scroll 覆盖。触摸 DOWN 只是打上
+  `touch=1` 层：当前 profile 允许 scroll 时把 p4 max 钳到 `scroll_cap`（base 上显示为
+  `scroll`），不允许时保持 boost；UP 清层。事件结束（`Displayed`/解锁结束标记）或 TTL
+  到期自动回落到当前层的有效状态（boost 结束若手指仍按下则落到 scroll，否则 base）；epoch
+  防止旧续写释放新事件。守护启动时若发现同一 boot 上次还停在非 base/touch 状态会主动写回
+  base 频率，避免面板切换/进程被杀后把满频钉死；`scroll_cap_ms` 是触摸层的安全 TTL（默认
+  60000ms，仅 UP 丢失时兜底，正常抬手立即释放）。新增游戏/打字等事件只需在 `ps_spec`
+  增加一行 profile 并调用 `ps_event`。WebUI 主页显示当前命中的 profile（`PERF_STATE`）。
+- **launch_boost（v2.7.0：app 启动/页面跳转 满频）**：
+  - 冷启动：ActivityManager `Start proc ... for [next-]top-activity` → 满频 `launch_boost_ms`
+    （默认 2000，硬顶 5000），覆盖原有进程拉起场景；
+  - 热启动 / 页内 Activity 跳转 / 应用切换：ActivityTaskManager `START u0 {` /
+    `moveTaskToFront` / `Making visible and scheduling visibility` → 满频
+    `page_boost_ms`（默认 800，硬顶 3000）。实测本机
+    ActivityTaskManager 日志在 **system** 缓冲区，旧 watcher 只订 `-b main` 收不到
+    `START u0`/`Displayed`；现在同时订阅 `main,system`；
+  - 结束：`Displayed`（有则提前释放）或窗口超时；动作仍为 `perfserv_freq` 三簇 min=max
+    钉满（p0 2.7G / p4 3.5G / p7 4.21G），10–30Hz 续写压过 perfserv 自身启动限频
+    （原生 p4≤3.0G / p7≤3.5G）。epoch 防止旧续写误释放新 boost。
+  - 说明：工程内“页内跳转”以 ActivityTaskManager `START u0` 为准（Activity 级页面切换）；
+    同一 Activity 内的 Fragment/View 切换不会产生 START 事件，不在本开关覆盖范围。
+- **unlock_boost（v2.7.0：解锁动画期间满频）**：内置 Hook（`com.android.systemui` 作用域）
+  在 `KeyguardUpdateMonitor.dispatchKeyguardGoingAway(boolean)` 与
+  `dispatchKeyguardDismissAnimationFinished()` 各打一行 `HSU_UNLOCK_GOING_AWAY` /
+  `HSU_UNLOCK_DISMISS_FINISHED` 标记；守护 watcher 按标记开始三簇满频，收到结束标记或
+  `unlock_boost_ms`（默认 800，硬顶 3000）超时后恢复。覆盖指纹/人脸/密码/滑动等所有触发
+  keyguardGoingAway 的解锁路径；依赖内置 Hook APK 在 LSPosed 启用 `com.android.systemui`
+  作用域（与指纹震动共用）。
+- **scroll_cap**：阻塞读取 `/dev/input/event2` 的 `BTN_TOUCH DOWN/UP`。DOWN 时在状态机
+  记录触摸层并把 policy4 max 钳到 `scroll_cap`，UP 时清层还原；boost profile 的
+  `allow_scroll=0` 使其期间主动让位，boost 结束若仍在触摸则回落到 scroll 层。v2.4.5 起拦截 UniPerf 触摸期 4400/4402/4404/4098/4112/13121 及紧随 UP 的首个
   4404，v2.4.6 再过滤 PowerHAL 在触摸期对 CPU4 上限的 1.6GHz 周期回写。实测 30 次真实
   触摸中，非 launch-boost 样本 15/15 保持 0.8GHz，未出现 1.6GHz 覆盖。档位阶梯
   （淘宝连续滑动，0.9G→0.5G）jank 为 14.50% / **13.75%（0.8G，甜点）** / 15.91% /
   21.67% / 24.86%；0.7G 起单调劣化，故默认 0.8G。
-  小簇钳制实测再 +5% 劣化，默认关闭。
+  小簇钳制实测再 +5% 劣化，默认关闭。PowerHAL 注入过滤只拦截 `setCPUFreq` 中
+  `cpu==4 && freq==1_600_000`（普通触摸 1.6GHz 回写）这一条；游戏路径其它 PowerHAL/游戏调度
+  投票（含超大核与两个大核）写成别的频率，不经过该过滤，会直接覆盖节点值，因此游戏不受这条
+  0.8G 滑动限频约束（此前结论未被推翻；点按/打字也维持现状，不做触摸分级）。
 - **开销**：触摸侧只有原有 evdev 阻塞监听，无 5Hz 轮询、400ms hold timer 或 200ms
   续写；每次触摸正常路径两次文件 rename。PowerHAL 每次 `setCPUFreq` 多一次
   `faccessat`，不新增常驻监听。native 覆盖仅在本机原库 SHA256 匹配时挂载，固件不符自动跳过。
@@ -513,6 +546,37 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
   下只测到 1.6–2.3×（与音量、内容有关），但“首次播放平直、恢复鼓起”这一特征及 SWS 开关的因果
   已由实机对照确认。
 
+## 触控采样率常驻满血（`touch_rate_fix`，默认开；v2.6.0）
+
+起因：社区反馈“华为系只有开游戏模式+高性能模式才有满血触控采样、平时不跟手”。在 LDY-AN00
+（MagicOS 11.0.0.125 / Android 17）上实测与静态确认：
+
+- **默认与上限**：TSA 运行时参数里默认扫描率 `prm+0x12ae = 120 Hz`，该机型的扫描率表为
+  `120 / 180 / 240 / 300 Hz`（`TSA` 内存中 4 项，最高 300 Hz；`/vendor/firmware` 里的
+  `360hz` 文件本机型未启用）。高采样游戏场景位（`scenario & 0x4`）触发
+  `TSA_ScenarioProcess` 走高采样分支，把运行时扫描率设为 `prm+0x12b0 = 300 Hz`。
+- **原厂不会自动拉高**：实机把游戏 `com.shenlan.m.reverse1999` 拉到前台（Game Assistant 已识别
+  游戏），`THP_GetScenarios` 仍为 `0x1`，运行时扫描率仍 120 Hz；Game Assistant 的「触控采样率」
+  由 `ITouchservice` V2 支持位控制，本机 `checkGameTpEnableV2` 返回 `0x0d`（支持触控增强/滑动
+  灵敏度/边缘响应，**不含采样率位 0x2、陀螺仪两位**）。原厂只通过 `SetTouchExpandFeature` 发了
+  `set_touch_expand_feature+16+0`（touch expand feature 16），属于普通触控增强，不改扫描率。
+- **模块做法**：`touchfix/thpctl`（经 `libthpinterface.so::thp_runCommand` 调 aptouch_daemon）
+  发送 `THP_EnableScenario` / `THP_DisableScenario` 置/清场景位 0x4；不启用 `THP_SetAppFeature`
+  （那会置 app feature 并屏蔽打字/DAE 等场景位），不改任何分区。实机验证：
+  - 置位后 `THP_GetScenarios` = `OK#5`，TSA ctx `scenario=0x5`、`appfeat=0`，运行时扫描率
+    `120 → 300`；清位后回到 `OK#1` / `0x1` / `120`。无需重启，aptouch 守护无需重启。
+  - 打字场景位（bit1）与其它 DAE 场景位保留；若 DAE/系统重写场景掩码，守护主循环会补位
+    （充电时约每 3 s、电池约每 10 s 一次，已置位时 `thpctl ensure` 只做一次只读查询、不写状态）。
+  - **耗电**：该位只改变触摸激活帧的扫描率；不触摸/息屏时触控 IC 仍走原有 idle/doze。实机
+    `power_time` 计数器对比（同一次守护会话内强制 300 Hz vs 120 Hz，各静置 10 s）：
+    `Active` 增量均为 0、`Idle` 增量一致（均约 9.1 s 计数/10 s），说明常驻高采样不改变空闲
+    耗电；代价仅落在手指触摸期间（触控 IC 扫描/SPI/中断按 120→300 Hz 上升，具体 mW 需手指
+    持续按压+外部电流表才能标定，本机未做该破坏性实测）。
+- **开关**：面板主页「触控采样率常驻满血」。关闭即清 0x4 回 120 Hz；卸载脚本也会自动清位。
+  实现位于 `touchfix/apply.sh` + `touchfix/thpctl`（源码 `touchfix/thpctl.c`）；注意可执行文件
+  需从 `/data/local/tmp/.hsu_thpctl` 运行（Android linker 对 `/data/adb/modules` 下的可执行
+  文件使用不含 `/vendor/lib64` 的受限命名空间，dlopen 会失败）。
+
 ## 一键解锁（`unlock/apply.sh`，WebUI「解锁/OTA」页）
 
 面向已取得临时 root（GhostKey / GhostLock 等）的荣耀 Magic8 Pro Air（LDY-AN00 / `HNLDY-M` /
@@ -610,9 +674,13 @@ iface_lanes="dcp"         # 在 interface/iin_limit 上重新投票的 lane；�
 dc_iin_unlock=1           # 原装 SCP/UFCS 直充头在 direct_charger_<dev>/iin_thermal 对抗 powergenie；0=关
 dc_iin_devs=sc,hsc        # 对抗的直充设备（逗号分隔）；钳位仍由内核 temp_para 热阶梯兜底
 protocol_poke=1           # 开机/插电时尝试写 pd/hvc/hsc 使能节点（本机实测为只读视图）
-launch_boost=1            # app 启动时三簇满频
-launch_boost_ms=2000      # 满频保持上限（硬顶 5000）
+launch_boost=1            # app 启动/页面跳转 满频（冷启动 + 热启动/页内跳转/应用切换）
+launch_boost_ms=2000      # 冷启动满频保持上限（硬顶 5000）
+page_boost_ms=800         # 热启动/页内跳转/应用切换满频窗口（硬顶 3000）
+unlock_boost=1            # 解锁动画期间满频（SystemUI Hook 标记驱动，依赖 LSPosed com.android.systemui）
+unlock_boost_ms=800       # 解锁动画满频兜底超时（硬顶 3000，动画结束标记可提前释放）
 scroll_cap=800000         # 滑动时大簇上限 kHz（800000=0.8G，0=关）
+scroll_cap_ms=60000       # 触摸层安全 TTL（ms，UP 丢失时兜底；正常抬手立即释放）
 disable_preload=1         # 禁用预加载
 fcm_unlock=1              # FCM 推送保活（探测换源+冻结豁免+宽限保持）
 fcm_interval=1800         # FCM 重申间隔（秒）
@@ -639,6 +707,7 @@ beauty_cut=30             # 前置磨皮/美型降幅%（出厂 0，推荐 10-50
 uw_exp_ms=910             # 超广 0.7x 暗光曝光上限 ms（出厂 200，0=关，150-999）
 uw_iso_gain=100           # 超广 AE 表 ISO 增益%（出厂 100，100-250；≥150 实测偏红）
 spk_resume_fix=1          # 外放暂停→恢复破音修复（关闭 SWS 外放常驻：ro.config.swsAlwaysActiveForSPK=false，面板切换自动重启音频服务，无需重启）
+touch_rate_fix=1          # 触控采样率常驻满血（TSA 场景位 0x4：默认 120Hz→上限 300Hz，仅触摸期间生效，不触摸不增耗；面板切换无需重启）
 verbose=0                 # 1=写日志 /data/adb/honor_charge_unlock/log
 ```
 

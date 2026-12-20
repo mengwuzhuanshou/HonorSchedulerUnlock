@@ -114,19 +114,38 @@ dc_iin_unlock=1
 dc_iin_devs=sc,hsc
 # try poking protocol enable nodes (pd/hvc/hsc) on boot and charger plug
 protocol_poke=1
-# launch boost v2: pin min=max on all clusters via perfserv_freq QoS votes
-# for the launch window (ends at ActivityManager "Displayed" first frame or
-# launch_boost_ms timeout, whichever first). Renewal-dominant: the proc write
-# replaces the per-cluster PM-QoS min/max vote PAIR atomically and the last
-# writer owns it, so a ~10-30Hz re-pin wins the race against perfserv's own
-# launch caps (p4<=3.0G / p7<=3.5G) -> whole window runs at cluster max.
+# launch boost: app start / page jump full frequency (cold + hot/warm launch,
+# in-app Activity transitions, app switch / recents). Cold launch uses the
+# ActivityManager "Start proc ... for top-activity" signal (launch_boost_ms);
+# warm/page/app-switch uses ActivityTaskManager "START u0" / "moveTaskToFront"
+# (page_boost_ms). Full pin min=max on all clusters via perfserv_freq QoS
+# votes; ends at the first "Displayed" line or the ms timeout, whichever first.
+# Renewal-dominant: the proc write replaces the per-cluster PM-QoS min/max
+# vote PAIR atomically and the last writer owns it, so a ~10-30Hz re-pin wins
+# the race against perfserv's own launch caps (p4<=3.0G / p7<=3.5G) -> whole
+# window runs at cluster max. (v1.6 raised scaling_min_freq via sysfs instead:
+# cpufreq clamps sysfs-min into the QoS range, so it could never pass 3.5G.)
 launch_boost=1
 launch_boost_ms=2000
+page_boost_ms=800
+# unlock animation full frequency (v2.7.0): the SystemUI hook logs
+# HSU_UNLOCK_GOING_AWAY at KeyguardUpdateMonitor.dispatchKeyguardGoingAway and
+# HSU_UNLOCK_DISMISS_FINISHED at dispatchKeyguardDismissAnimationFinished; the
+# daemon watcher pins all clusters full from going-away until animation finish
+# or unlock_boost_ms timeout. Needs the bundled hook APK enabled in LSPosed for
+# com.android.systemui (same one used by fingerprint_vibrate).
+unlock_boost=1
+unlock_boost_ms=800
 # scroll clamp: policy4 (big cluster) max in kHz on the first real touch down.
 # Reads the evdev device directly, so there is no startup sample, polling, hold
 # timer, or periodic renewal. One DOWN writes the cap; the matching UP restores
 # the normal policy4 pair. Injected InputManager events never reach this device.
+# scroll_cap is a profile-declared layer in the unified perfstate machine: it
+# only applies while the active event profile allows it (see perfstate.sh).
 scroll_cap=800000
+# safety TTL (ms) for the touch/scroll layer; UP releases immediately, this
+# only clears a stuck cap if an UP event was lost.
+scroll_cap_ms=60000
 # keep iAware app-preload features off (cloud may re-push values)
 disable_preload=1
 # --- FCM keep-alive unlock (v1.9; mechanism notes in docs/FCM通路逆向笔记.md) ---
@@ -370,7 +389,15 @@ uw_iso_gain=100
 # start: post-fs-data applies it on boot, runtime toggles bounce the audio HAL
 # and audioserver instead of requiring a reboot. Default on.
 spk_resume_fix=1
-fingerprint_vibrate=1
+# touch_rate_fix (v2.6.0): keep the TSA high-rate game scenario bit (0x4)
+# asserted so touch sampling stays at the project ceiling (see touchfix/apply.sh
+# for the LDY-AN00 evidence: default 120 Hz, supported list 120/180/240/300 Hz,
+# high-rate scenario selects prm+0x12b0 = 300 Hz). Implemented as a THP command
+# to aptouch_daemon (no partition write, no app-feature override; typing / DAE
+# scenario bits remain intact). The daemon loop re-asserts it if DAE rewrites
+# the mask. It only changes the scan rate while touching; idle touch-IC sleep
+# is untouched. Default on.
+touch_rate_fix=1
 verbose=0
 EOF
 fi
@@ -398,7 +425,11 @@ conf_add dc_iin_unlock 1
 conf_add dc_iin_devs sc,hsc
 conf_add launch_boost 1
 conf_add launch_boost_ms 2000
+conf_add page_boost_ms 800
+conf_add unlock_boost 1
+conf_add unlock_boost_ms 800
 conf_add scroll_cap 800000
+conf_add scroll_cap_ms 60000
 conf_add disable_preload 1
 conf_add fcm_unlock 1
 conf_add fcm_interval 1800
@@ -435,6 +466,7 @@ conf_add ota_wp_fix 1
 conf_add ota_native_fix 1
 conf_add fingerprint_vibrate 1
 conf_add spk_resume_fix 1
+conf_add touch_rate_fix 1
 # fingerprint_vibrate runtime flag: the hook reads this property per unlock
 # (SystemProperties.get, default 1) so the panel toggle lands without killing
 # SystemUI. persist.* keeps the user choice across the early boot window
@@ -757,6 +789,16 @@ spk_eff=${spk_resume_fix:-1}
 sh "$MODDIR/audiofix/apply.sh" "$MODDIR" "$spk_eff" runtime
 log "spk_resume_fix: $(cat "$ST/spk" 2>/dev/null) prop=$(getprop ro.config.swsAlwaysActiveForSPK)"
 
+# ---------- always-on high touch sampling (v2.6.0): runtime switch ----------
+# OR/clear TSA scenario bit 0x4 (high-rate game) through aptouch_daemon; on
+# LDY-AN00 this moves the runtime touch scan rate 120 -> 300 Hz (project max;
+# supported list 120/180/240/300). Runs before the boot wait so a panel toggle
+# (webui_ctl restarts the daemon) lands immediately without a reboot; the main
+# loop below re-asserts the bit if DAE rewrites the scenario mask.
+trf_eff=${touch_rate_fix:-1}
+sh "$MODDIR/touchfix/apply.sh" "$MODDIR" "$trf_eff" runtime
+log "touch_rate_fix: $(cat "$ST/touchrate" 2>/dev/null)"
+
 # ---------- eSIM fix (v2.4.0, merged eid_guard + geofence): runtime switch ----
 # Half (1): the EID-mismatch splice. post-fs-data already applied the mount for
 # the cold-boot case; this branch runs BEFORE the boot wait so a panel toggle
@@ -1019,8 +1061,7 @@ rm -f $ST/wng $ST/camfix/dynamic_parameter.xml 2>/dev/null
 # mount now, and this code runs on every daemon start (webui_ctl restarts the
 # daemon after every panel write), so an unmount here would silently revert
 # the uw_exp_ms/uw_iso_gain knobs.
-rm -f $ST/uwg $ST/uwg.mnt \
-      "$MODDIR/camfix/uw_gain_blobs.bin" 2>/dev/null
+rm -f $ST/uwg $ST/uwg.mnt 2>/dev/null
 
 # ---------- Ultra-wide low-light exposure knob (v2.1.0) ----------
 # Mechanism/measurements live in the config template above. Both payloads are
@@ -1089,6 +1130,12 @@ if [ -f "$UWA_DB_TGT" ]; then
 fi
 uw_off1=${uw_so_offs%% *}
 if [ -f "$UWA_SO_TGT" ]; then
+  # OS10 127 moved the four mov immediates; pick its offsets before reading
+  # the current fps back, else a 127 device reports fps=0 and re-applies every
+  # daemon start.
+  case "$(sha256sum "$UWA_SO_TGT" 2>/dev/null | cut -d' ' -f1)" in
+    "$UWA_SO_SHA127") uw_so_offs="$UWA_SO_OFFS_127"; uw_off1=${uw_so_offs%% *} ;;
+  esac
   uw_w=$(od -An -tx4 -j "$uw_off1" -N4 "$UWA_SO_TGT" 2>/dev/null | tr -d ' \n')
   case "$uw_w" in
     528000a8|528000A8) uw_cur_fps=5 ;;
@@ -1242,8 +1289,8 @@ sleep 10
 
 log "daemon started pid=$$"
 
-# ---------- system hook APK (v2.4.0 esim geofence + v2.4.7 para/OTA reboot + OTA check + fp vibrate) ----------
-# Four fixes are Java inside system apps, unreachable by a bind mount, so they
+# ---------- system hook APK (v2.4.0 esim geofence + v2.4.7 para/OTA reboot + OTA check + fp vibrate + v2.7.0 unlock signal) ----------
+# Five fixes are Java inside system apps, unreachable by a bind mount, so they
 # ship as one libxposed hook APK: (1) eSIM geofence checkLocationAndOperator
 # inside com.hihonor.esimservice (esim_fix), (2) HnOUC r8.a.e() pref read that
 # opens the 20s countdown -> PowerManager.reboot("ota") after a cold parameter
@@ -1251,8 +1298,11 @@ log "daemon started pid=$$"
 # (3) HnOUC post-download system-state/incremental verification in r9.w1, r9.g3
 # and lb.j0 inside com.hihonor.ouc (ota_check_fix), (4) fingerprint-unlock success
 # vibration in com.android.systemui KeyguardUpdateMonitor#onFingerprintAuthenticated
-# (fingerprint_vibrate, runtime-gated by persist.sys.hsu_fp_vibrate). Install/update it when
-# any switch is on, remove it when all four are off. Runs after boot_completed
+# (fingerprint_vibrate, runtime-gated by persist.sys.hsu_fp_vibrate),
+# (5) unlock-animation start/end log markers in com.android.systemui
+# KeyguardUpdateMonitor#dispatchKeyguardGoingAway / #dispatchKeyguardDismissAnimationFinished
+# (unlock_boost; the daemon watcher turns them into a full-frequency window).
+# Install/update it when any switch is on, remove it when all five are off. Runs after boot_completed
 # because pm install needs the package service. Idempotent: the installed APK
 # sha256 is compared with the payload, so a daemon restart (panel toggle)
 # re-syncs without re-installing. ONE-TIME manual step: the user must enable
@@ -1261,7 +1311,7 @@ log "daemon started pid=$$"
 ESIMHOOK_PKG=com.tamer.esimfix
 ESIMHOOK_APK=$MODDIR/esimhook/esimfix.apk
 ESIMHOOK_STF=$ST/esimhook
-if [ "$esim_fix" = "1" ] || [ "$para_reboot_fix" = "1" ] || [ "$ota_check_fix" = "1" ] || [ "$fingerprint_vibrate" = "1" ]; then
+if [ "$esim_fix" = "1" ] || [ "$para_reboot_fix" = "1" ] || [ "$ota_check_fix" = "1" ] || [ "$fingerprint_vibrate" = "1" ] || [ "$unlock_boost" = "1" ]; then
   HOOK_CUR=$(pm path "$ESIMHOOK_PKG" 2>/dev/null | sed -n 's/^package://p' | head -n 1)
   if [ -n "$HOOK_CUR" ] && [ -f "$HOOK_CUR" ] && [ -f "$ESIMHOOK_APK" ] \
      && [ "$(sha256sum "$HOOK_CUR" 2>/dev/null | cut -d' ' -f1)" = "$(sha256sum "$ESIMHOOK_APK" 2>/dev/null | cut -d' ' -f1)" ]; then
@@ -1289,36 +1339,50 @@ else
   fi
 fi
 
-# ---------- launch boost (v2.0, perfserv_freq QoS pin) ----------
-# Start  : ActivityManager "Start proc <pid>:<pkg> ... for [next-]top-activity"
-# End    : ActivityTaskManager "Displayed <pkg>" (first frame) or ms timeout
-# Method : write min=max pins to /proc/powerhal_cpu_ctrl/perfserv_freq. That
-#          proc write atomically replaces the per-cluster PM-QoS min/max vote
-#          PAIR (slot->cluster: 0-3=policy0, 4-6=policy4, 7=policy7) and the
-#          last writer owns the pair, so re-pinning at ~10-30Hz wins the race
-#          against perfserv's own launch caps (p4<=3.0G / p7<=3.5G): the whole
-#          window runs pinned at cluster max (4.21G super core included).
-#          (v1.6 raised scaling_min_freq via sysfs instead: cpufreq clamps
-#          sysfs-min into the QoS range, so it could never pass 3.5G.)
-# Safety : Displayed releases early; epoch prevents stale restores; hard cap
-#          launch_boost_ms<=5000; zero-fork fifo pacer for the renewal ticks.
+# ---------- launch boost (v2.7.0: app start/page jump/unlock animation) ----------
+# App cold start : ActivityManager "Start proc ... for top-activity" -> launch_boost_ms
+# Warm/hot launch, in-app Activity page jump, app switch / recents :
+#                  ActivityTaskManager "START u0 {" / "moveTaskToFront" -> page_boost_ms.
+#                  ActivityTaskManager logs live in the system buffer on this ROM,
+#                  so the watcher subscribes to both main and system buffers.
+# Unlock animation : SystemUI hook logs HSU_UNLOCK_GOING_AWAY /
+#                  HSU_UNLOCK_DISMISS_FINISHED (KeyguardUpdateMonitor
+#                  dispatchKeyguardGoingAway / dismissAnimationFinished) ->
+#                  full pin until the end marker or unlock_boost_ms timeout.
+# End / method  : "Displayed" (app launches, when present) or the window timeout;
+#                  pin min=max on all clusters via perfserv_freq QoS votes.
+#                  Renewal-dominant: the proc write replaces the per-cluster
+#                  PM-QoS min/max vote PAIR atomically and the last writer owns
+#                  it, so a ~10-30Hz re-pin wins the race against perfserv's own
+#                  caps (p4<=3.0G / p7<=3.5G) -> whole window runs at cluster max.
+# Safety        : unified perfstate.sh owns all perfserv_freq writes; one
+#                  flocked state file (profile/kind/touch/epoch) + profiles
+#                  declaring p0/p4/p7 min/max and allow_scroll. Touch down/up is
+#                  a scroll layer that only applies when the active profile
+#                  allows it; event end/timeout falls back automatically.
 NODE=/proc/powerhal_cpu_ctrl/perfserv_freq
 FG_FIF=/data/local/tmp/.hcu_tick
-FG_FLAG=/data/local/tmp/.hcu_lb_active
-LB_EPOCH=/data/local/tmp/.hcu_lb_epoch
-SC_TOUCH=$ST/scroll_touch
 SC_DEV=/dev/input/event2
-# launch_boost and the evdev listener run in separate shells; serialize their
-# read-modify-write transitions so a boost release cannot strand a stale cap.
 NODE_LOCK=$ST/perfserv_freq.lock
-FG_P0MAX=2700000; FG_P4MAX=3500000; FG_P7MAX=4210000; FG_PMIN=300000
-rm -f $FG_FLAG "$SC_TOUCH" 2>/dev/null
 [ "$launch_boost_ms" -gt 5000 ] 2>/dev/null && launch_boost_ms=5000
-sc_cap_on() (
-  [ "$scroll_cap" != "0" ] && [ -n "$scroll_cap" ] || exit 0
+case "$launch_boost_ms" in ''|*[!0-9]*) launch_boost_ms=2000 ;; esac
+case "$page_boost_ms" in ''|*[!0-9]*) page_boost_ms=800 ;; esac
+[ "$page_boost_ms" -gt 3000 ] 2>/dev/null && page_boost_ms=3000
+case "$unlock_boost_ms" in ''|*[!0-9]*) unlock_boost_ms=800 ;; esac
+[ "$unlock_boost_ms" -gt 3000 ] 2>/dev/null && unlock_boost_ms=3000
+# migrate/clean legacy per-event flag files from <=v2.7.0 rollout
+ps_legacy=0
+if [ -f "$ST/scroll_touch" ] || [ -f /data/local/tmp/.hcu_lb_active ]; then ps_legacy=1; fi
+rm -f /data/local/tmp/.hcu_lb_active /data/local/tmp/.hcu_lb_epoch \
+      /data/local/tmp/.hcu_tick2 "$ST/scroll_touch" 2>/dev/null
+# unified event-window state machine (profiles + TTL + scroll layer)
+. "$MODDIR/perfstate.sh"
+ps_init "$ps_legacy"
+log "perfstate: $(cat "$ST/perf" 2>/dev/null)"
+# PowerHAL/UniPerf scroll flag is still a separate file toggled with the
+# touch layer so their patched libs filter the 1.6G p4 write only in touch.
+sc_flag_on() (
   flock -x 9
-  [ -f "$SC_TOUCH" ] && exit 0
-  : > "$SC_TOUCH" 2>/dev/null
   if ! mv -f "$HCU_POWERHAL_FLAG_TMP" "$HCU_POWERHAL_FLAG" 2>/dev/null; then
     rm -f "$HCU_POWERHAL_FLAG" 2>/dev/null
     : > "$HCU_POWERHAL_FLAG" 2>/dev/null \
@@ -1326,95 +1390,95 @@ sc_cap_on() (
       && chmod 644 "$HCU_POWERHAL_FLAG" 2>/dev/null \
       && chcon u:object_r:mtk_powerhal_data_file:s0 "$HCU_POWERHAL_FLAG" 2>/dev/null
   fi
-  [ -f "$FG_FLAG" ] || echo 4 $FG_PMIN $scroll_cap > $NODE 2>/dev/null
 ) 9>"$NODE_LOCK"
-sc_cap_off() (
+sc_flag_off() (
   flock -x 9
-  [ -f "$SC_TOUCH" ] || exit 0
-  rm -f "$SC_TOUCH" 2>/dev/null
-  [ -f "$FG_FLAG" ] || echo 4 $FG_PMIN $FG_P4MAX > $NODE 2>/dev/null
   mv -f "$HCU_POWERHAL_FLAG" "$HCU_POWERHAL_FLAG_TMP" 2>/dev/null \
     || rm -f "$HCU_POWERHAL_FLAG" 2>/dev/null
-) 9>"$NODE_LOCK"
-lb_boost_on() (
-  flock -x 9
-  : > $FG_FLAG 2>/dev/null
-  echo 0 $FG_P0MAX $FG_P0MAX > $NODE 2>/dev/null
-  echo 4 $FG_P4MAX $FG_P4MAX > $NODE 2>/dev/null
-  echo 7 $FG_P7MAX $FG_P7MAX > $NODE 2>/dev/null
-) 9>"$NODE_LOCK"
-lb_boost_off() (
-  flock -x 9
-  echo 0 $FG_PMIN $FG_P0MAX > $NODE 2>/dev/null
-  echo 4 $FG_PMIN $FG_P4MAX > $NODE 2>/dev/null
-  echo 7 $FG_PMIN $FG_P7MAX > $NODE 2>/dev/null
-  rm -f $FG_FLAG 2>/dev/null
-  [ -f "$SC_TOUCH" ] && echo 4 $FG_PMIN $scroll_cap > $NODE 2>/dev/null
-) 9>"$NODE_LOCK"
-lb_boost_off_if_epoch() (
-  flock -x 9
-  [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || exit 0
-  echo 0 $FG_PMIN $FG_P0MAX > $NODE 2>/dev/null
-  echo 4 $FG_PMIN $FG_P4MAX > $NODE 2>/dev/null
-  echo 7 $FG_PMIN $FG_P7MAX > $NODE 2>/dev/null
-  rm -f $FG_FLAG 2>/dev/null
-  [ -f "$SC_TOUCH" ] && echo 4 $FG_PMIN $scroll_cap > $NODE 2>/dev/null
 ) 9>"$NODE_LOCK"
 fg_fifo() {  # $1 = fifo path; one long-sleep holder, readers use read -t (no fork)
   [ -p "$1" ] || { rm -f "$1"; mkfifo "$1" 2>/dev/null; }
   pgrep -f "sleep 99999999" >/dev/null 2>&1 || sleep 99999999 > "$1" 2>/dev/null &
 }
-lb_renew() {  # $1=myepoch: re-pin every 100ms until epoch moves or ticks run out
-  n=$(( ${launch_boost_ms:-2000} / 100 ))
+lb_renew() {  # $1=myepoch $2=duration_ms: re-pin every 100ms until epoch moves or ticks run out
+  dur=${2:-${launch_boost_ms:-2000}}
+  n=$(( dur / 100 ))
   while [ $n -gt 0 ]; do
-    [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || return
-    lb_boost_on
+    ps_epoch_is "$1" || return
+    ps_tick "$1"
     read -t 0.1 x < "$FG_FIF" 2>/dev/null || :
-    [ "$(cat $LB_EPOCH 2>/dev/null)" = "$1" ] || return
+    ps_epoch_is "$1" || return
     n=$((n-1))
   done
-  # re-check the epoch inside NODE_LOCK so a stale renewal can never release a newer boost
-  lb_boost_off_if_epoch "$1"
+  # stop_if_epoch re-checks under the state lock; a stale timer can never
+  # release a newer event profile
+  ps_stop_if_epoch "$1"
+}
+lb_start() {  # $1=duration_ms $2=kind (called inside the watcher subshell)
+  n=$(ps_event boost "$2" "$1")
+  lb_active=1
+  lb_kind=$2
+  lb_last_epoch=$n
+  lb_renew "$n" "$1" &
+}
+lb_stop() {
+  lb_active=0
+  ps_end
 }
 lb_watch() {
-  [ "$launch_boost" = "1" ] && fg_fifo "$FG_FIF"
-  [ "$launch_boost" = "1" ] && echo 0 > "$LB_EPOCH"
-  lb_active=0
-  logcat -b main -v brief -s ActivityManager:I ActivityTaskManager:I 2>/dev/null | while read -r line; do
+  if [ "$launch_boost" = "1" ] || [ "$unlock_boost" = "1" ]; then
+    fg_fifo "$FG_FIF"
+  fi
+  lb_active=0; lb_kind=""; lb_last_epoch=0; unlock_epoch=""
+  logcat -b main,system -v brief -s ActivityManager:I ActivityTaskManager:I EsimFix:I 2>/dev/null | while read -r line; do
     case "$line" in
       *"Start proc "*for\ top-activity*|*"Start proc "*for\ next-top-activity*)
         [ "$launch_boost" = "1" ] || continue
-        n=$(( $(cat $LB_EPOCH) + 1 )); echo "$n" > "$LB_EPOCH"
-        lb_active=1
-        lb_boost_on
-        lb_renew "$n" &
+        lb_start "$launch_boost_ms" cold
         ;;
-      Displayed\ *)
-        if [ "$launch_boost" = "1" ] && [ "$lb_active" = "1" ]; then
-          lb_active=0
-          n=$(( $(cat $LB_EPOCH) + 1 )); echo "$n" > "$LB_EPOCH"
-          lb_boost_off
+      *"START u0 {"*|*"moveTaskToFront"*|*"Making visible and scheduling visibility"*)
+        [ "$launch_boost" = "1" ] || continue
+        lb_start "$page_boost_ms" page
+        ;;
+      *HSU_UNLOCK_DISMISS_FINISHED*)
+        if [ -n "$unlock_epoch" ] && ps_epoch_is "$unlock_epoch"; then
+          unlock_epoch=""
+          lb_stop
+        fi
+        ;;
+      *HSU_UNLOCK_GOING_AWAY*)
+        [ "$unlock_boost" = "1" ] || continue
+        lb_start "$unlock_boost_ms" unlock
+        unlock_epoch=$lb_last_epoch
+        ;;
+      *": Displayed "*|Displayed\ *)
+        if [ "$launch_boost" = "1" ] && [ "$lb_active" = "1" ] && [ "$lb_kind" != "unlock" ]; then
+          lb_stop
         fi
         ;;
     esac
   done
 }
-if [ "$launch_boost" = "1" ]; then
+if [ "$launch_boost" = "1" ] || [ "$unlock_boost" = "1" ]; then
   lb_watch &
-  log "launch_boost watcher started (v2 perfserv_freq QoS pin)"
+  log "event watcher started (perfstate: app/page/unlock boost)"
 fi
 # ---------- scroll cap (event-driven evdev) ----------
 sc_watch() {
   getevent -lt "$SC_DEV" 2>/dev/null | while IFS= read -r line; do
     case "$line" in
-      *EV_KEY*BTN_TOUCH*DOWN*) sc_cap_on ;;
-      *EV_KEY*BTN_TOUCH*UP*) sc_cap_off ;;
+      *EV_KEY*BTN_TOUCH*DOWN*)
+        sc_flag_on
+        ps_touch_on ;;
+      *EV_KEY*BTN_TOUCH*UP*)
+        ps_touch_off
+        sc_flag_off ;;
     esac
   done
 }
 if [ "$scroll_cap" != "0" ] && [ -n "$scroll_cap" ]; then
   sc_watch &
-  log "scroll_cap listener started (event-driven cap=$scroll_cap dev=$SC_DEV)"
+  log "scroll listener started (perfstate scroll layer cap=$scroll_cap dev=$SC_DEV)"
 fi
 
 # ---------- FCM keep-alive unlock (v1.9) ----------
@@ -1755,12 +1819,17 @@ applied=0
 voted=0
 fight=0
 while :; do
+  # housekeeping for the unified perfstate touch layer: clears a stuck scroll
+  # profile if its UP event was lost (normal UP is still event-driven).
+  ps_touch_check
   if [ -f $ST/paused ]; then
     if [ "$voted" = "1" ]; then do_release; voted=0; log "votes released (paused)"; fi
     sleep 1; continue
   fi
-  # refresh inputs every 10 cycles; writes run every cycle
-  if [ $((cycle % 10)) -eq 0 ]; then
+  # refresh inputs at 0.3s*10=3s while charging; on battery the loop itself
+  # sleeps 10s, so refresh every iteration (was cycle%10 -> up to 100s before
+  # a plugged charger was noticed).
+  if [ $((cycle % 10)) -eq 0 ] || [ "$charging" != "1" ]; then
     ue=$(cat "$BATT_UE" 2>/dev/null)
     status=${ue#*POWER_SUPPLY_STATUS=}; status=${status%%$'\n'*}
     temp=${ue#*POWER_SUPPLY_TEMP=}; temp=${temp%%$'\n'*}
@@ -1826,6 +1895,15 @@ while :; do
     fi
   fi
   cycle=$((cycle + 1))
+
+  # touch_rate_fix: DAE can rewrite the TSA scenario mask on app/scene changes;
+  # keep bit 0x4 asserted. Piggybacks the existing loop (no extra wakeup):
+  # about every 3s while charging (poll_interval 0.3s * 10) and every 10s on
+  # battery (deep sleep). thpctl ensure is a single read-only GetScenarios call
+  # when the bit is already set, so the state file is only touched on change.
+  if [ "$touch_rate_fix" = "1" ] && { [ "$charging" != "1" ] || [ $((cycle % 10)) -eq 0 ]; }; then
+    sh "$MODDIR/touchfix/apply.sh" "$MODDIR" 1 runtime >/dev/null 2>&1
+  fi
 
   # power: fight is only meaningful while a charger is connected. Fast poll
   # (0.3s) when charging, deep 10s sleep otherwise -> ~zero idle cost.
