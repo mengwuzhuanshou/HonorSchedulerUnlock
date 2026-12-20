@@ -139,6 +139,8 @@ canvas{width:100%;height:150px;display:block}
   <div class="note" id="dEidNote">—</div>
   <div class="row"><span class="n">指纹解锁成功短震动（20ms，随内置 Hook 作用域 com.android.systemui）</span><button class="tg" id="tgFpVib">…</button></div>
   <div class="note" id="dFpVibNote">—</div>
+  <div class="row"><span class="n">外放暂停→恢复破音修复（关闭 SWS 外放常驻音效，自动重启音频服务即时生效）</span><button class="tg" id="tgSpk">…</button></div>
+  <div class="note" id="dSpkNote">—</div>
   <div class="row"><span class="n">滑动限频（大簇 policy4）</span><select class="sel" id="selScroll">
     <option value="0">关</option>
     <option value="900000">0.9G</option>
@@ -483,6 +485,7 @@ function render(){
   tgSet('tgPara', D.CONF_PARA_REBOOT_FIX === '1');
   tgSet('tgOtaChk', D.CONF_OTA_CHECK_FIX === '1');
   tgSet('tgFpVib', D.CONF_FP_VIBRATE === '1');
+  tgSet('tgSpk', D.CONF_SPK_RESUME_FIX === '1');
   tgSet('tgOtaWp', D.CONF_OTA_WP_FIX === '1');
   tgSet('tgOtaNat', D.CONF_OTA_NATIVE_FIX === '1');
   // esim_fix half 1 (EID splice): the sha read through the /system path is what
@@ -553,6 +556,18 @@ function render(){
     fpvHtml = '<span style="color:var(--dim)">指纹震动 hook：等待开机后安装…</span>';
   }
   df.innerHTML = fpvHtml;
+  // spk_resume_fix (v2.5.0): speaker pause->resume swell fix state file.
+  var dk = $('dSpkNote'), spkState = D.SPK_STATE || '', spkHtml;
+  if (D.CONF_SPK_RESUME_FIX !== '1') {
+    spkHtml = '<span style="color:var(--dim)">外放暂停恢复增益修复：已关闭（保持原厂 SWS 外放音效）</span>';
+  } else if (spkState === 'on') {
+    spkHtml = '<span style="color:var(--ok)">✓ 外放暂停恢复增益修复已生效</span> <span style="color:var(--dim)">已关闭 SWS 外放常驻音效（ro.config.swsAlwaysActiveForSPK=false，其它输出不受影响）</span>';
+  } else if (spkState === 'prop-failed') {
+    spkHtml = '<span style="color:var(--warn)">外放暂停恢复增益修复：属性未能写入（prop-failed）</span>';
+  } else {
+    spkHtml = '<span style="color:var(--dim)">外放暂停恢复增益修复：等待守护执行…</span>';
+  }
+  dk.innerHTML = spkHtml;
   // ota_wp_fix (v2.4.7): slot write-protection removal state file.
   var dw = $('dOtaWpNote'), wpState = D.OTA_WP_STATE || '', wpHtml;
   if (D.CONF_OTA_WP_FIX !== '1') {
@@ -914,7 +929,7 @@ function start(){
          PC_LOCK:'en: 0, target icc: 3225000 uA, target aicr: 1000000 uA',AICR_SLOT:'?',IF_VBUS:'lvc 0 sc 0 hsc 18500',
          DAEMON:'1',TPOLICY:'1',VER:'demo',
          CONF_MAX_IIN:'20000',CONF_IFACE_LANES:'dcp',
-         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_PARA_REBOOT_FIX:'0',CONF_OTA_CHECK_FIX:'0',CONF_OTA_WP_FIX:'0',OTA_WP_STATE:'off',CONF_OTA_NATIVE_FIX:'0',OTA_NATIVE_STATE:'off',UNLOCK_STATE:'',UNLOCK_STEP:'',UNLOCK_MSG:'',UNLOCK_TS:'',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
+         CONF_VPN_LOCK:'0',VPN_LOCK_STATE:'idle',CONF_REGION_MODE:'default',REGION_OPTB:'156',REGION_LOCALE:'CN',CONF_LSP_FIX:'0',LSP_STATE:'',CONF_THIRDPARTY_HOME:'0',CHARS:'default',TPH_STATE:'',CONF_VOLTE_FIX:'0',VOLTE_STATE:'',CONF_QR_FIX:'0',QR_STATE:'',CONF_ESIM_FIX:'0',EID_STATE:'off',EID_LIVE:'factory',EID_MAPPED:'',ESIMHOOK_STATE:'off',CONF_PARA_REBOOT_FIX:'0',CONF_OTA_CHECK_FIX:'0',CONF_OTA_WP_FIX:'0',OTA_WP_STATE:'off',CONF_OTA_NATIVE_FIX:'0',OTA_NATIVE_STATE:'off',CONF_SPK_RESUME_FIX:'0',SPK_STATE:'off',UNLOCK_STATE:'',UNLOCK_STEP:'',UNLOCK_MSG:'',UNLOCK_TS:'',CONF_SMARTAE_TARGET:'185',CAM_STATE:'on 185',EFF_TARGET:'185',CONF_SHARPEN_CUT:'35',SHP_STATE:'on 35 16/16',EFF_SHARPEN:'35',CONF_BEAUTY_CUT:'30',BTY_STATE:'on 30',EFF_BEAUTY:'30',CONF_UW_EXP_MS:'910',CONF_UW_ISO_GAIN:'100',UW_STATE:'on exp=910 iso=100 fps=1',EFF_UW_EXP:'910',EFF_UW_ISO:'100',EFF_UW_FPS:'1',ADP_SUPPORT:'0',SIG_OPS:'',SIG_TYPES:'',SIG0_LTE:'',SIG1_LTE:'',SIG0_BAND:'',SIG1_BAND:'',SIG0_NR:'',SIG1_NR:'',FCM_STATE:'ok n=2 probe:ok',MCS_GMS:'0',VPN_BYP:'none',VPN_GMS_IN:'0',EXEC_UID:'0'};
   } else {
     tick();
     timer = setInterval(function(){ if (!document.hidden) tick(); }, 3000);
@@ -946,6 +961,7 @@ function start(){
   $('tgPara').onclick = function(){ setKey('para_reboot_fix', D.CONF_PARA_REBOOT_FIX === '1' ? '0' : '1', this); };
   $('tgOtaChk').onclick = function(){ setKey('ota_check_fix', D.CONF_OTA_CHECK_FIX === '1' ? '0' : '1', this); };
   $('tgFpVib').onclick = function(){ setKey('fingerprint_vibrate', D.CONF_FP_VIBRATE === '1' ? '0' : '1', this); };
+  $('tgSpk').onclick = function(){ setKey('spk_resume_fix', D.CONF_SPK_RESUME_FIX === '1' ? '0' : '1', this); };
   $('tgOtaWp').onclick = function(){ setKey('ota_wp_fix', D.CONF_OTA_WP_FIX === '1' ? '0' : '1', this); };
   $('tgOtaNat').onclick = function(){ setKey('ota_native_fix', D.CONF_OTA_NATIVE_FIX === '1' ? '0' : '1', this); };
   $('btnUnlock').onclick = function(){

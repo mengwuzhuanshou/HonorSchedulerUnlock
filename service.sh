@@ -78,7 +78,11 @@ dc_iin_unlock=1
 dc_iin_devs="sc,hsc"
 
 if [ ! -f "$CONF" ]; then
-  cat > "$CONF" <<EOF
+  # quoted delimiter: the template contains backticks in comments (e.g.
+  # `dmctl replace <name> ...`) that unquoted heredocs expand as command
+  # substitutions; busybox ash (KernelSU service runner) parses those and
+  # aborts with "unexpected redirection", so the daemon never started on boot.
+  cat > "$CONF" <<'EOF'
 # Honor Charge Unlock config (values take effect after daemon restart or reboot)
 # 1 = on, 0 = off
 screen_on_unlock=1
@@ -355,6 +359,17 @@ beauty_cut=30
 # camera app must be reopened (no reboot).
 uw_exp_ms=910
 uw_iso_gain=100
+# spk_resume_fix (v2.5.2): speaker pause->resume swell/破音 fix (LDY-AN00
+# MagicOS 10/11). Clean on-device A/B proved the real cause is Honor SWS/Xisten
+# speaker post-processing, forced always-on by ro.config.swsAlwaysActiveForSPK:
+# first play is flat (~1.04x) while pause->resume shows a ~100-300 ms onset
+# swell (~1.6-2.3x steady here; +6..11 dB). The MTK PlaybackDRC/Gn path is not
+# loaded on this ROM (MTK_BESLOUDNESS_SUPPORT=no), so zeroing DRC_Gn had no
+# effect. This option sets ro.config.swsAlwaysActiveForSPK=false (speaker only;
+# SWS stays available for other outputs). The property is read at audio service
+# start: post-fs-data applies it on boot, runtime toggles bounce the audio HAL
+# and audioserver instead of requiring a reboot. Default on.
+spk_resume_fix=1
 fingerprint_vibrate=1
 verbose=0
 EOF
@@ -419,6 +434,7 @@ conf_add ota_check_fix 1
 conf_add ota_wp_fix 1
 conf_add ota_native_fix 1
 conf_add fingerprint_vibrate 1
+conf_add spk_resume_fix 1
 # fingerprint_vibrate runtime flag: the hook reads this property per unlock
 # (SystemProperties.get, default 1) so the panel toggle lands without killing
 # SystemUI. persist.* keeps the user choice across the early boot window
@@ -731,6 +747,15 @@ else
   umount "$QR_TGT" 2>/dev/null
   echo "off" > "$QR_STF" 2>/dev/null
 fi
+
+# ---------- speaker pause->resume swelling fix (v2.5.2): runtime switch ------
+# post-fs-data already set ro.config.swsAlwaysActiveForSPK for the cold-boot
+# case; this branch runs BEFORE the boot wait so a panel toggle (webui_ctl
+# restarts the daemon) updates the prop and bounces audioserver + audio HAL to
+# apply it without a reboot. No restart happens if the value already matches.
+spk_eff=${spk_resume_fix:-1}
+sh "$MODDIR/audiofix/apply.sh" "$MODDIR" "$spk_eff" runtime
+log "spk_resume_fix: $(cat "$ST/spk" 2>/dev/null) prop=$(getprop ro.config.swsAlwaysActiveForSPK)"
 
 # ---------- eSIM fix (v2.4.0, merged eid_guard + geofence): runtime switch ----
 # Half (1): the EID-mismatch splice. post-fs-data already applied the mount for

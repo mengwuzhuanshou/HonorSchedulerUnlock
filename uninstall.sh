@@ -24,6 +24,11 @@ rm -rf $ST/unlock
 # tree (qrfix/) and disappears with the module. The stock /odm file is never
 # written, so unmounting restores the stock camera config instantly.
 umount /odm/etc/camera/airaw/facemaskconfig.xml 2>/dev/null
+# spk_resume_fix (v2.5.2): restore the stock SWS speaker property (best effort;
+# the prop area is rebuilt every boot anyway) and drop the state marker.
+/data/adb/ksu/bin/resetprop -n ro.config.swsAlwaysActiveForSPK true 2>/dev/null || \
+  resetprop -n ro.config.swsAlwaysActiveForSPK true 2>/dev/null
+rm -f $ST/spk
 # smartae_target: same mechanism - the generated file lives under $ST/camfix
 # (the stock /odm file is never written), so unmounting restores the stock AE
 # target instantly and a reboot leaves nothing behind.

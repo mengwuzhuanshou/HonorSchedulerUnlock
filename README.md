@@ -15,7 +15,9 @@
 - **一键解锁**：已临时 root 的 LDY-AN00 在 WebUI「解锁/OTA」页一键把解锁版 `preloader` + `lk`
   写入对槽与活动槽（备份、读回校验、失败回滚、不自动重启）；
 - **相机修复**：扫码场景禁用 QRFUSION 多帧融合；SmartAE 曝光目标可调；主摄 MTK ISP EE 锐化档位；
-  前置美颜强度可调（人像与拍照页自拍均已覆盖）；超广角 0.7x 暗光长曝/ISO 增益可调。
+  前置美颜强度可调（人像与拍照页自拍均已覆盖）；超广角 0.7x 暗光长曝/ISO 增益可调；
+- **外放暂停→恢复破音修复**（`spk_resume_fix`）：关闭被强制常驻的 Honor SWS/Xisten 外放音效
+  （`ro.config.swsAlwaysActiveForSPK=false`），消除暂停再恢复时约 100–300 ms 的起音鼓包。
 
 模块 id 仍为 `honor_charge_unlock`（配置与数据路径沿用，更名不改 id 以兼容已有安装）。
 
@@ -473,6 +475,44 @@ MagicOS 11（11.0.0.117）的 SystemUI 反编译与资源：系统原生**没有
   APK 升级后 LSPosed 未自动补上新作用域时需手动勾选一次），然后重启 SystemUI 进程或
   重启手机。真实指纹解锁震动需在设备上由用户用手指实测确认。
 
+## 外放暂停→恢复破音修复（`spk_resume_fix`，默认开；v2.5.2）
+
+现象（酷安反馈，LDY-AN00 外放）：播放中暂停、再恢复播放的瞬间，起音出现约 300 ms 的鼓包/破音，
+帖子实测四频复合音 6 次暂停恢复的起音峰值约为稳态 3.5–3.7 倍（+10~11 dB），首次播放峰值比只有
+1.04；一加 13T 对照 5 次为 1.04–1.15 倍。
+
+**v2.5.0/2.5.1 的结论已证伪**：最初从本地镜像静态推断是 MTK BesLoudness
+`PlaybackDRC_AudioParam.xml` 的 `DRC_Gn`（Music +12 dB / Ring +24 dB、0x20 慢 attack 325 ms），
+并在 v2.5.1 修正挂载路径覆盖 `/odm/etc/audio/audio_param_tfa986x/` 等全部 7 个位置。但干净实机
+A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位置、每次切状态都重启音频 HAL）
+证明：
+
+- 音频 HAL 进程映射里没有 `libaudioloudc.so` / `libaudiocompensationfilter*.so` /
+  `libbessound_hd_mtk_vendor.so`；`AudioParamOptions_vext.xml` 中 `MTK_BESLOUDNESS_SUPPORT="no"`，
+  `persist.vendor.audiohal.besloudness_state=0`，HAL 日志显示走 SmartPA 路径并 `bypass aurisys`。
+  即使临时把选项改 `yes`、属性设 1 重启 HAL，BesLoudness 库也不会加载。`DRC_Gn` 在本机是死参数，
+  置零与出厂录制包络完全一致。相关文件和挂载逻辑已在 v2.5.2 删除。
+- 真正可复现的差异（出厂参数）：MiXplorer 真正首次播放包络平直（峰值约 1.04×）；暂停→恢复后
+  前 100–150 ms 出现明显鼓包，1 kHz 满幅音在音量 4/10/16 下峰值约 1.5–2.3× 稳态（+3~7 dB），
+  MT Manager 同样复现；Honor 音乐因暂停即销毁 AudioTrack 表现为慢淡入。
+- **根因：Honor SWS/Xisten 外放后处理被 `ro.config.swsAlwaysActiveForSPK=true` 强制常驻。**
+  在隔离掉其它媒体会话、只保留 MiXplorer 的对照中：
+  - `ro.config.swsAlwaysActiveForSPK=false`（`msc.config.sws` 保持 `true`）后，音量 4 下恢复起音
+    峰值比从 1.62× 降到 **1.03–1.05×**，与首次播放一致；音量 10 下从 2.3× 降到约 1.45×
+    （与首次播放的普通起音边沿一致，不再有 SWS 特有的慢鼓包）；稳态输出约回升 4 dB。
+  - 仅把 `msc.config.sws=false` 也会去掉鼓包，但会关掉所有输出的 SWS；改 `ro.config.swsAlwaysActiveForSPK`
+    只针对外放，耳机/蓝牙等其它输出保留 SWS。
+- **修法**：`audiofix/apply.sh` 用 KernelSU `resetprop -n` 设置
+  `ro.config.swsAlwaysActiveForSPK=false`（开）/ `true`（关/卸载），不写分区、不动 dm-verity。
+  - 开机：`post-fs-data.sh` 在 audioserver 启动前以 boot 模式设置，冷启动即生效；
+  - 面板切换：`service.sh` runtime 模式检测属性值变化后自动 `kill -9` 音频 HAL 与 audioserver，
+    init 会立刻拉起新进程读取新属性，无需重启手机；属性未变时不做任何重启；
+  - 面板主页开关「外放暂停→恢复破音修复」。
+- **代价/效果**：关闭 SWS 外放常驻后，外放音效（EQ/立体声扩展等）与音量曲线恢复到未强制 SWS
+  的路径，同音量档稳态响度约高 4 dB；其它输出不受影响。原帖的 3.5–3.7×/+10–11 dB 在本机同条件
+  下只测到 1.6–2.3×（与音量、内容有关），但“首次播放平直、恢复鼓起”这一特征及 SWS 开关的因果
+  已由实机对照确认。
+
 ## 一键解锁（`unlock/apply.sh`，WebUI「解锁/OTA」页）
 
 面向已取得临时 root（GhostKey / GhostLock 等）的荣耀 Magic8 Pro Air（LDY-AN00 / `HNLDY-M` /
@@ -598,6 +638,7 @@ sharpen_level=2           # 主摄 EE 锐化档位（0=关/出厂，1=×1.25，2
 beauty_cut=30             # 前置磨皮/美型降幅%（出厂 0，推荐 10-50；人像与拍照页自拍均覆盖）
 uw_exp_ms=910             # 超广 0.7x 暗光曝光上限 ms（出厂 200，0=关，150-999）
 uw_iso_gain=100           # 超广 AE 表 ISO 增益%（出厂 100，100-250；≥150 实测偏红）
+spk_resume_fix=1          # 外放暂停→恢复破音修复（关闭 SWS 外放常驻：ro.config.swsAlwaysActiveForSPK=false，面板切换自动重启音频服务，无需重启）
 verbose=0                 # 1=写日志 /data/adb/honor_charge_unlock/log
 ```
 
@@ -630,7 +671,8 @@ KernelSU 管理器 → 模块详情 → **WebUI**：
   会让内核当场重跑 1–2 秒，充电中会有扰动）。
 - 底栏三页（主页 / 相机 / 解锁·OTA）：主页放亮屏对抗 / 熄屏也对抗 / 启动拉满 / 禁用预加载 /
   FCM 保活 / VPN 监控 / 区域身份三选（默认·国行·海外）/ LSPosed 系统作用域修复 /
-  第三方桌面解锁 / VoLTE 解锁 / eSIM EID 旁路 / 指纹解锁成功短震动 + 滑动限频档位；
+  第三方桌面解锁 / VoLTE 解锁 / eSIM EID 旁路 / 指纹解锁成功短震动 /
+  外放暂停→恢复破音修复 + 滑动限频档位；
   相机页放扫码修复 / 主摄测光 Target / 主摄锐化档位 / 前置美颜降幅 / 超广角长曝与 ISO 增益；
   解锁/OTA 页放一键双槽解锁（页内二次确认 + 进度/结果轮询，不自动重启）与
   参数更新/OTA 去自动重启、OTA 增量包校验去除、OTA 槽位写保护去除、OTA 静态源哈希保护
@@ -876,6 +918,11 @@ KernelSU 管理器 → 模块详情 → **WebUI**：
   iso 列，并用工厂 sha256 锁定输入，910ms / ×1.6 实拍未复现崩溃。但 AE 表属 HAL 内部
   数据结构，固件升级后 sha 不匹配会自动停用；若出现相机 HAL 崩溃，先把 `uw_exp_ms=0`
   再重开相机。
+- `spk_resume_fix` 关闭的是 Honor SWS/Xisten 外放常驻处理（`ro.config.swsAlwaysActiveForSPK=false`），
+  同音量档外放稳态响度约升高 4 dB，外放 EQ/立体声扩展等 SWS 效果不再作用于外放；耳机/蓝牙等其它
+  输出仍保留 SWS。原帖的 3.5–3.7×/+10–11 dB 在本机同条件（MiXplorer + 1 kHz 满幅）只测到
+  1.6–2.3×，但首次播放平直、暂停恢复鼓起以及关闭 SWS 后恢复至 1.04× 的因果已实机确认；
+  原帖四频复合音 3.5× 的绝对值未在本机复现。
 - 仅 MTK / MagicOS 架构；高通机型不适用。
 
 ## 更新检测

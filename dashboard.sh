@@ -175,6 +175,7 @@ CONF_ESIM_FIX|$CONF|esim_fix
 CONF_PARA_REBOOT_FIX|$CONF|para_reboot_fix
 CONF_OTA_CHECK_FIX|$CONF|ota_check_fix
 CONF_FP_VIBRATE|$CONF|fingerprint_vibrate
+CONF_SPK_RESUME_FIX|$CONF|spk_resume_fix
 CONF_OTA_WP_FIX|$CONF|ota_wp_fix
 CONF_OTA_NATIVE_FIX|$CONF|ota_native_fix
 CONF_SMARTAE_TARGET|$CONF|smartae_target
@@ -188,6 +189,7 @@ LSP_STATE|$ST/lsp|l
 TPH_STATE|$ST/tph|l
 VOLTE_STATE|$ST/volte|l
 QR_STATE|$ST/qr|l
+SPK_STATE|$ST/spk|l
 EID_STATE|$ST/eid|l
 ESIMHOOK_STATE|$ST/esimhook|l
 OTA_WP_STATE|$ST/otawp|l

@@ -269,6 +269,13 @@ esim_fix_eff=$esim_fix
 [ -z "$esim_fix_eff" ] && esim_fix_eff=0
 sh "$MODDIR/eidfix/apply.sh" "$MODDIR" "$esim_fix_eff"
 
+# spk_resume_fix (v2.5.2): speaker pause->resume swelling fix. The resume
+# overshoot is caused by Honor SWS/Xisten speaker post-processing, forced on by
+# ro.config.swsAlwaysActiveForSPK=true; set it false before audioserver starts.
+# Off restores true. Default on when the conf does not have the key yet.
+spk_eff=${spk_resume_fix:-1}
+sh "$MODDIR/audiofix/apply.sh" "$MODDIR" "$spk_eff" boot
+
 
 # lsp_fix (v1.9.5): Honor's PackageParser NPEs inside the lspd daemon when
 # parsing system-scope LSPosed modules (HnPackageUtils.notNeedCustomedPermission

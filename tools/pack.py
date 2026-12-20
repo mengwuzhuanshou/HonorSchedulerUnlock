@@ -17,7 +17,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXEC = {"META-INF/com/google/android/update-binary", "customize.sh", "action.sh",
         "post-fs-data.sh", "service.sh", "dashboard.sh", "webui_ctl.sh",
         "tph_restore.sh", "uninstall.sh", "eidfix/apply.sh", "otafix/apply.sh",
-        "otafix/ota_guard.sh", "unlock/apply.sh", "state.sh"}# Byte-exact payloads: the shipped camera/QR override files must keep their
+        "otafix/ota_guard.sh", "unlock/apply.sh", "state.sh",
+        "audiofix/apply.sh"}# Byte-exact payloads: the shipped camera/QR override files must keep their
 # original CRLF/encoding, so they are never rewritten by an editor round-trip.
 FIXED = ["META-INF/com/google/android/update-binary",
          "META-INF/com/google/android/updater-binary",
@@ -30,6 +31,7 @@ FIXED = ["META-INF/com/google/android/update-binary",
          "otafix/stock-lk.127.img.gz", "otafix/stock-lk.170.img.gz",
          "unlock/apply.sh", "unlock/lk_unlocked.img.gz",
          "unlock/preloader_unlocked.img.gz",
+         "audiofix/apply.sh",
          "esimhook/esimfix.apk",
          "qrfix/facemaskconfig.xml", "camfix/SmartAE_back_orig.xml",
          "camfix/hwbeauty_front_orig.xml",

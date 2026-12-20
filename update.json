@@ -1,6 +1,6 @@
 {
-  "version": "v2.4.7",
-  "versionCode": 49,
-  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.4.7.zip",
-  "changelog": "v2.4.7（相对 v2.4.6）\n\n1. 多版本固件适配：补充 MagicOS 10（10.0.0.127 / 160 / 170）与 MagicOS 11（11.0.0.110 / 117 / 125）的 HnOUC / eSIM / SystemUI 指纹 Hook 锚点与原生/相机补丁；WebUI 标题和相机页已标注适配版本。\n2. 参数更新/OTA 自动重启去除：hook 拦截冷参更新 20 秒倒计时 reboot、热补丁弹窗与 OTA/VAB 完成自动重启；手动重启/恢复模式/回滚保持可用。\n3. OTA 校验与写保护：新增 OTA 增量包校验旁路（ota_check_fix）、preloader_raw/lk 槽位写保护去除（ota_wp_fix）、出厂 lk/preloader 只读 loop 源哈希保护（ota_native_fix，无后台监听，不写物理分区）；补齐 110/117/125/127/160/170 分版本出厂 lk 种子。\n4. 一键双槽解锁（WebUI 解锁/OTA 页）：临时 root 下依次写入对槽/活动槽的解锁 lk 与 preloader，带备份、读回校验、失败回滚，不切槽不自动重启。\n5. 指纹解锁成功短震动（默认开）：内置 hook APK 扩展 com.android.systemui 作用域，SystemUI 解锁成功震 20ms，开关即时生效。\n6. 相机多版本适配与 WebUI 三页：新增 127 的 metastore fps 点位、ParameterDB_ae/ISP_param 校验与 EE 页补丁、前置美颜 lp 原版；WebUI 分主页/相机/解锁·OTA 三页，采集按 quick/full 调度。\n7. 启动满频竞态修复：launch boost 定时释放改为在节点锁内校验 epoch，避免旧续写误释放新一次 boost；同时移除无额外收益的 LTPO 开关。"
+  "version": "v2.5.2",
+  "versionCode": 52,
+  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.5.2.zip",
+  "changelog": "v2.5.2（相对 v2.4.7）\n\n1. 新增外放「暂停→恢复播放」破音/鼓包修复（spk_resume_fix，默认开）：通过实机干净 A/B（MiXplorer + 1kHz 恒幅 WAV + 固定 PC 麦克风）定位，根因不是 MTK BesLoudness PlaybackDRC/DRC_Gn（本机 MTK_BESLOUDNESS_SUPPORT=no，HAL 走 SmartPA 并 bypass Aurisys，该参数不加载），而是荣耀 SWS/Xisten 外放后处理被 ro.config.swsAlwaysActiveForSPK=true 强制常驻：首次播放包络平直（约 1.04x），暂停恢复后前 100–150ms 出现明显鼓包（实测峰值 1.55–1.64x，偶发 3.99x/稳态，与帖子 3.5–3.7x 同量级）。\n2. 修复仅将 ro.config.swsAlwaysActiveForSPK 置 false（只针对外放，msc.config.sws 保持 true，其它输出仍保留 SWS）；开机由 post-fs-data 在 audioserver 启动前设置；面板切换开关时自动重启音频 HAL 与 audioserver 即时生效，无需重启手机；关闭开关或卸载还原 true。启用后恢复起音峰值回落到约 1.01–1.11x，与首次播放一致。不改分区、不动 dm-verity。\n3. 移除 v2.5.0/v2.5.1 中无效的 PlaybackDRC_AudioParam.xml bind mount 方案（未发布）。同音量档外放稳态响度约回升 4 dB，外放 SWS 效果（EQ/立体声扩展等）不再作用；耳机/蓝牙等其它输出不受影响。\n"
 }
