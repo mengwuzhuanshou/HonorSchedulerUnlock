@@ -593,7 +593,9 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
 - **预检**：root、机型/设备/平台/构建白名单、`sys.boot_completed=1`、电池 ≥30%、
   临时目录可用 ≥128 MiB；读 misc 前 64K 校验 BCB 命令为空、`slot_suffix` 与活动槽一致、
   槽位元数据 magic/版本/CRC32 正确、活动槽 `prio>0 & tries>0 & successful=1`、对槽
-  `prio` 严格低于活动槽（存在待生效切槽/OTA 时拒绝）；校验四个分区容量；
+  `prio` 严格低于活动槽（存在待生效切槽/OTA 时拒绝）；CRC32 用两个 16 位半字计算
+  （v2.7.1：mksh 算术是 32 位有符号，`>>` 为算术右移，原 32 位循环在 CRC 最高位为 1 时
+  算错，会把正常 misc 误判为 CRC 不正确）；校验四个分区容量；
   解压并 sha256 校验模块内置 `unlock/lk_unlocked.img.gz`（16 MiB，`44221ecc…`）与
   `unlock/preloader_unlocked.img.gz`（8,056,832 B，`4c93eb3c…`）。
 - **写保护**：四分区先 `blockdev --setrw` 并读回 `getro`；`preloader_raw_*` 等若被
@@ -738,7 +740,7 @@ KernelSU 管理器 → 模块详情 → **WebUI**：
   `tcpc/caps_info` 的 PD PDO/PPS APDO 列表与内核选中的下标；
 - `action.sh proto` 主动重跑一次 SCP/FCP/PD 三协议探测并打印仲裁原文（读 `adaptor_test`
   会让内核当场重跑 1–2 秒，充电中会有扰动）。
-- 底栏三页（主页 / 相机 / 解锁·OTA）：主页放亮屏对抗 / 熄屏也对抗 / 启动拉满 / 禁用预加载 /
+- 底栏四页（主页 / 相机 / 解锁·OTA / 版本）：主页放亮屏对抗 / 熄屏也对抗 / 启动拉满 / 禁用预加载 /
   FCM 保活 / VPN 监控 / 区域身份三选（默认·国行·海外）/ LSPosed 系统作用域修复 /
   第三方桌面解锁 / VoLTE 解锁 / eSIM EID 旁路 / 指纹解锁成功短震动 /
   外放暂停→恢复破音修复 + 滑动限频档位；
@@ -746,6 +748,8 @@ KernelSU 管理器 → 模块详情 → **WebUI**：
   解锁/OTA 页放一键双槽解锁（页内二次确认 + 进度/结果轮询，不自动重启）与
   参数更新/OTA 去自动重启、OTA 增量包校验去除、OTA 槽位写保护去除、OTA 静态源哈希保护
   四个开关。
+  版本页（v2.7.1）单独展示 OTA 适配版本：MagicOS 10（10.0.0.127 / 160 / 170）与
+  MagicOS 11（11.0.0.110 / 117 / 125），不再占用所有页面共用的顶栏。
   选项说明只在本文，面板里只留控件与数值区间。
 - 面板轮询分两档：每 3 秒 `quick`（全部充电节点 + conf 回显 + 相机生效值，由一个
   awk 进程一次读完，实测 0.25 秒），每 ~15 秒 `full`（再叠加信号、VPN/FCM、eSIM

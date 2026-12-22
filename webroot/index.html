@@ -54,7 +54,6 @@ canvas{width:100%;height:150px;display:block}
 <body>
 <h1>Honor Scheduler Unlock <span class="chip ok" id="chipDaemon">…</span><span class="chip off" id="chipUnlock">…</span></h1>
 <div class="sub"><span id="sub">荣耀调度解锁 · MagicOS / MTK 面板</span> <span class="chip off" id="chipFcm">…</span> <span class="chip off" id="chipExec">…</span></div>
-<div class="sub" id="otaVer">OTA 适配版本：MagicOS 10 · 10.0.0.127 / 10.0.0.160 / 10.0.0.170　MagicOS 11 · 11.0.0.110 / 11.0.0.117 / 11.0.0.125</div>
 <div id="noapi" class="err" style="display:none">未检测到 KernelSU WebUI 桥接。请在 KernelSU 管理器 → 本模块 → WebUI 中打开。当前展示为演示数据。</div>
 
 <div class="page on" id="pageHome">
@@ -210,7 +209,17 @@ canvas{width:100%;height:150px;display:block}
 </div>
 </div>
 
-<div class="tabs"><button class="tab on" id="tabHome">主页</button><button class="tab" id="tabCam">相机</button><button class="tab" id="tabUnlock">解锁/OTA</button></div>
+<div class="page" id="pageVer">
+<div class="card">
+  <h2>OTA 适配版本</h2>
+  <div class="row"><span class="n">MagicOS 10</span><span class="v">10.0.0.127 / 10.0.0.160 / 10.0.0.170</span></div>
+  <div class="row"><span class="n">MagicOS 11</span><span class="v">11.0.0.110 / 11.0.0.117 / 11.0.0.125</span></div>
+  <div class="note">以上为「解锁/OTA」页 OTA 相关开关（参数/OTA 去自动重启、OTA 增量包校验去除、槽位写保护去除、静态源哈希保护）与相机项已校验的 MagicOS 版本。</div>
+  <div class="note">一键解锁（双槽）面向 LDY-AN00，出厂版本至今全版本可用（已实测 11.0.0.110 / 117）。</div>
+</div>
+</div>
+
+<div class="tabs"><button class="tab on" id="tabHome">主页</button><button class="tab" id="tabCam">相机</button><button class="tab" id="tabUnlock">解锁/OTA</button><button class="tab" id="tabVer">版本</button></div>
 
 <div class="sub" id="foot">刷新中…</div>
 
@@ -1086,7 +1095,7 @@ function start(){
   };
   $('btnUwIso').onclick = function(){ uwIsoApply(this); };
   $('numUwIso').onkeydown = function(e){ if (e.key === 'Enter' || e.keyCode === 13) uwIsoApply($('btnUwIso')); };
-  var pages = {tabHome:'pageHome', tabCam:'pageCam', tabUnlock:'pageUnlock'};
+  var pages = {tabHome:'pageHome', tabCam:'pageCam', tabUnlock:'pageUnlock', tabVer:'pageVer'};
   var showPage = function(tabId){
     curPage = pages[tabId];
     for (var t in pages){
@@ -1102,6 +1111,7 @@ function start(){
   $('tabHome').onclick = function(){ showPage('tabHome'); };
   $('tabCam').onclick = function(){ showPage('tabCam'); };
   $('tabUnlock').onclick = function(){ showPage('tabUnlock'); };
+  $('tabVer').onclick = function(){ showPage('tabVer'); };
   $('selScroll').onchange = function(){ setKey('scroll_cap', this.value, this); };
   $('btnPause').onclick = async function(){ await ctl(D.PAUSED === '1' ? 'resume' : 'pause'); tick(); };
   $('btnRestart').onclick = async function(){ var b = this; b.textContent = '…'; await ctl('restart'); setTimeout(function(){ b.textContent = '重启'; tick(); }, 1200); };

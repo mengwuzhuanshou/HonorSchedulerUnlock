@@ -163,32 +163,41 @@ check_misc() {
   case "$m_a:$m_b" in
     *[!0-9:]*|:*|*:) MISC_ERR="misc 槽位元数据读取异常"; return 1 ;;
   esac
-  # shellcheck disable=SC2046
-  set -- $(od -An -tu1 -j 2076 -N 4 "$mf" 2>/dev/null | tr -d '\r')
+  # CRC32 (IEEE, poly 0xEDB88320) over bytes 2048..2075. mksh arithmetic is
+  # 32-bit signed: 0xFFFFFFFF wraps to -1 and >> is an arithmetic shift, so a
+  # plain 32-bit CRC loop computes garbage as soon as the CRC's MSB is set.
+  # Run the CRC as two 16-bit halves (0..65535) so nothing ever goes negative.
+  set -- $(od -An -tu1 -j 2076 -N 4 "$mf" 2>/dev/null | tr '\r\n' '  ')
   [ $# -eq 4 ] || { MISC_ERR="misc 槽位元数据 CRC 读取异常"; return 1; }
-  m_stored=$(( $1 + $2 * 256 + $3 * 65536 + $4 * 16777216 ))
-  m_cs=4294967295
-  m_i=0
-  while [ "$m_i" -lt 28 ]; do
-    m_byte=$(od -An -tu1 -j "$((2048 + m_i))" -N 1 "$mf" 2>/dev/null | tr -d ' \r\n')
-    case "$m_byte" in
-      ''|*[!0-9]*) MISC_ERR="misc 槽位元数据读取异常"; return 1 ;;
-    esac
-    m_cs=$(( (m_cs ^ m_byte) & 4294967295 ))
+  for m_byte in "$@"; do
+    case "$m_byte" in ''|*[!0-9]*) MISC_ERR="misc 槽位元数据 CRC 读取异常"; return 1 ;; esac
+  done
+  m_stored_lo=$(( $1 + $2 * 256 ))
+  m_stored_hi=$(( $3 + $4 * 256 ))
+  set -- $(od -An -tu1 -j 2048 -N 28 "$mf" 2>/dev/null | tr '\r\n' '  ')
+  [ $# -eq 28 ] || { MISC_ERR="misc 槽位元数据读取异常"; return 1; }
+  m_crp_lo=65535
+  m_crp_hi=65535
+  for m_byte in "$@"; do
+    case "$m_byte" in ''|*[!0-9]*) MISC_ERR="misc 槽位元数据读取异常"; return 1 ;; esac
+    m_crp_lo=$(( (m_crp_lo ^ m_byte) & 65535 ))
     m_bit=0
     while [ "$m_bit" -lt 8 ]; do
-      if [ $((m_cs & 1)) -ne 0 ]; then
-        m_cs=$(( ((m_cs >> 1) ^ 3988292384) & 4294967295 ))
-      else
-        m_cs=$(( m_cs >> 1 ))
+      m_lsb=$(( m_crp_lo & 1 ))
+      m_crp_lo=$(( (m_crp_lo >> 1) | ((m_crp_hi & 1) * 32768) ))
+      m_crp_hi=$(( m_crp_hi >> 1 ))
+      if [ "$m_lsb" -ne 0 ]; then
+        m_crp_lo=$(( m_crp_lo ^ 33568 ))  # poly low  half: 0x8320
+        m_crp_hi=$(( m_crp_hi ^ 60856 ))  # poly high half: 0xEDB8
       fi
       m_bit=$((m_bit + 1))
     done
-    m_i=$((m_i + 1))
   done
-  m_calc=$(( (m_cs ^ 4294967295) & 4294967295 ))
-  if [ "$m_stored" != "$m_calc" ]; then
-    MISC_ERR="misc 槽位元数据 CRC 不正确（盘上 $m_stored，计算 $m_calc）"
+  m_calc_lo=$(( m_crp_lo ^ 65535 ))
+  m_calc_hi=$(( m_crp_hi ^ 65535 ))
+  if [ "$m_stored_hi" != "$m_calc_hi" ] || [ "$m_stored_lo" != "$m_calc_lo" ]; then
+    MISC_ERR=$(printf 'misc 槽位元数据 CRC 不正确（盘上 0x%04x%04x，计算 0x%04x%04x）' \
+      "$m_stored_hi" "$m_stored_lo" "$m_calc_hi" "$m_calc_lo")
     return 1
   fi
   if [ "$act" = "_a" ]; then m_cur=$m_a; m_oth=$m_b; else m_cur=$m_b; m_oth=$m_a; fi
