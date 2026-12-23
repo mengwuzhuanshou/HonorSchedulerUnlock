@@ -601,6 +601,13 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
 - **写保护**：四分区先 `blockdev --setrw` 并读回 `getro`；`preloader_raw_*` 等若被
   dm-linear 只读映射包住，校验单条 linear 表（start=0、len=分区长度/512、offset=648）后
   `dmctl replace` 重建为可写并复查 `blockdev --getro==0` 与 `/sys/block/dm-XX/ro==0`。
+  v2.7.2 起若 `dmctl replace` 返回非零（保留真实 stderr 摘要）或返回 0 后仍只读，
+  回退到底层裸 LUN 直写（荣耀官方 OTA 同样直接覆写裸 LUN）：先核对 `tdev` 对应
+  sysfs 设备号与块设备名（拒绝 loop/dm）、`getro/sysfs ro` 为 0、容量覆盖切片，再做
+  两项无损预检（裸 LUN 切片 sha256 与 dm 分区当前内容一致 + `count=0 conv=notrunc`
+  写打开测试），全过才用 `dd bs=4096 seek=81 count=1967 conv=fsync,notrunc` 写入，
+  备份/读回/最终校验/回滚统一走同一裸 LUN 切片，绝不触碰前 648 扇区 LUN 头；
+  预检不过则在 `prepare_rw` 直接失败并报告 dmctl 与裸 LUN 原因，四分区零写入。
 - **与 OTA 静态源哈希保护（`ota_native_fix`）的冲突**：布防后 by-name `lk*` /
   `preloader_raw*` 被指向只读 loop（真实节点为 `.hsu-real`）。本工具若检测到虚拟化：
   物理四分区已全是解锁镜像则直接报 `already` 不写入；否则拒绝并提示先在主页关闭

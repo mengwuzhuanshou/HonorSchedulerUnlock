@@ -1,6 +1,6 @@
 {
-  "version": "v2.7.1",
-  "versionCode": 71,
-  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.7.1.zip",
-  "changelog": "v2.7.1（相对 v2.7.0）\n\n1. 修复一键解锁（双槽）预检误报「misc 槽位元数据 CRC 不正确」：Android 的 /system/bin/sh（mksh）算术为 32 位有符号，0xFFFFFFFF 会回绕成 -1 且 >> 是算术右移，原 32 位 CRC32 循环在 CRC 最高位为 1 时算错，导致 misc 完好的设备也被拒绝解锁（盘上与计算值均为负数）。现改为两个 16 位半字计算 CRC32，所有中间值保持非负；失败信息改为十六进制输出盘上/计算值，便于排查；元数据读取合并为一次 od 并校验字节数。\n2. WebUI 版本文案调整：OTA 适配版本从所有页面共用的顶栏移出，新增底部「版本」页单独展示 MagicOS 10（10.0.0.127 / 160 / 170）与 MagicOS 11（11.0.0.110 / 117 / 125），并注明一键解锁面向 LDY-AN00 全版本可用。\n"
+  "version": "v2.7.2",
+  "versionCode": 72,
+  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.7.2.zip",
+  "changelog": "v2.7.2（相对 v2.7.1）\n\n1. 修复一键解锁（双槽）在临时 root 环境卡在「✗ 失败 · 解除写保护」并报「dmctl replace 重建 pl_a 失败」：原脚本把 dmctl stderr 重定向到 /dev/null 吞掉了真实原因。现记录 dmctl 失败退出码与 stderr 摘要；若 dmctl 返回 0 但节点仍只读，也视为未生效。\n2. dmctl 失败时新增底层裸 LUN 直写后备（荣耀官方 OTA 亦直接覆写裸 LUN，不受 dm-linear 只读标志影响）：从已严格校验的单条 linear 表解析底层设备号（major:minor）与偏移 648 扇区，拒绝 loop/dm 自映射并核对 sysfs 设备号一致、裸块设备 getro/sysfs ro 均为 0、容量足够；随后做两项无损预检——只读切片与当前 dm 分区逐字节哈希一致（证明偏移长度映射无误）以及 0 字节写打开测试（验证 SELinux write 权限且不写一个字节）。全部通过才写入。\n3. 裸 LUN 直写只覆盖偏移 648 扇区之后的分区区段（dd conv=fsync,notrunc），前 648 扇区（331,776 B）LUN 头绝对不动；备份、读回校验、最终四分区校验与失败自动回滚全部统一走同一裸 LUN 节点切片。若裸 LUN 预检不通过（例如临时 root 的 SELinux 域无 preloader_block_device 写权限），在解除写保护阶段直接干净失败并报告 dmctl 与裸 LUN 双侧真实错误原因，四个分区零写入。\n"
 }
