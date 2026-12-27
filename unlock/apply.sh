@@ -4,11 +4,12 @@
 # While Android is running with temporary root (GhostKey / GhostLock / KSU), write
 # the unlocked lk + preloader to BOTH slots: inactive slot first, active slot last.
 # Never touches misc, never switches slots, never reboots. The active slot's
-# preloader dm-linear read-only map is rebuilt via `dmctl replace` with the same
-# verified table (0-15736 linear <dev> 648) already used by otafix/apply.sh; if
-# dmctl replace fails in a temporary-root environment, fall back to writing the
-# underlying raw LUN at the verified sector offset (the first 648 LUN sectors
-# are never touched), with readback and rollback going through the same node.
+# preloader dm-linear read-only map is temporarily rebuilt via `dmctl replace`
+# with the verified single-target table (0-15736 linear <dev> 648). Never bypass
+# the dm layer to write the raw LUN: if dmctl replace fails or leaves the dm node
+# read-only, abort with zero data written. Every partition whose read-only state
+# we lifted is restored read-only (blockdev --setro + getro/sysfs readback) after
+# final verify, after rollback, on EXIT, and on HUP/INT/TERM.
 #
 # Commands:
 #   apply.sh start       spawn detached worker and return immediately
@@ -79,13 +80,19 @@ release_lock() {
 cleanup_work() {
   rm -f "$W/stage/lk.img" "$W/stage/preloader.img" 2>/dev/null
   rm -f "$W/probe/rb.img" "$W/probe/sha.tmp" "$W/probe/misc.first64k" 2>/dev/null
-  rm -f "$W/probe/dmctl.err" "$W/probe/rawprobe.err" "$W/probe/write.err" 2>/dev/null
+  rm -f "$W/probe/dmctl.err" "$W/probe/write.err" 2>/dev/null
   rmdir "$W/probe" "$W/stage" 2>/dev/null
   release_lock
 }
 
 on_exit() {
   u_rc=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  restore_ro_all
+  if [ -n "$RO_RESTORE_FAIL" ]; then
+    printf 'CRITICAL: failed to restore read-only on:%s (vendor rebuilds -ro at next boot)\n' "$RO_RESTORE_FAIL" >&2
+  fi
   cleanup_work
   return $u_rc
 }
@@ -131,24 +138,39 @@ file_size() {
   stat -c %s "$1" 2>/dev/null
 }
 
-# Raw-LUN direct I/O mapping for the active preloader when dmctl replace fails.
-# Set once in ensure_writable before any partition write and kept until exit so
-# writes, backups, readbacks, rollbacks and final verify all use the same node.
-RAW_PL_PART=""
-RAW_PL_DEV=""
-RAW_PL_SEEK=""
-RAW_PL_COUNT=""
-RAW_PL_NOTE=""
+# Read-only state tracking for temporary write-unlock. Fixed names only, never
+# eval. A flag is 1 iff we lifted a partition that was originally read-only and
+# must set it read-only again before the worker exits.
+RO_FIX_lk_a=0
+RO_FIX_lk_b=0
+RO_FIX_preloader_raw_a=0
+RO_FIX_preloader_raw_b=0
+RO_RESTORE_FAIL=""
 WO_FAIL_ERR=""
+
+rofix_get() {
+  case "$1" in
+    lk_a) printf '%s\n' "$RO_FIX_lk_a" ;;
+    lk_b) printf '%s\n' "$RO_FIX_lk_b" ;;
+    preloader_raw_a) printf '%s\n' "$RO_FIX_preloader_raw_a" ;;
+    preloader_raw_b) printf '%s\n' "$RO_FIX_preloader_raw_b" ;;
+    *) printf '0\n' ;;
+  esac
+}
+
+rofix_set() {
+  case "$1" in
+    lk_a) RO_FIX_lk_a=$2 ;;
+    lk_b) RO_FIX_lk_b=$2 ;;
+    preloader_raw_a) RO_FIX_preloader_raw_a=$2 ;;
+    preloader_raw_b) RO_FIX_preloader_raw_b=$2 ;;
+  esac
+}
 
 part_dump_to() {
   pd_name=${1##*/}
   pd_out=$2
-  if [ -n "$RAW_PL_DEV" ] && [ "$pd_name" = "$RAW_PL_PART" ]; then
-    dd if="$RAW_PL_DEV" of="$pd_out" bs=4096 skip="$RAW_PL_SEEK" count="$RAW_PL_COUNT" 2>/dev/null
-  else
-    dd if="$B/$pd_name" of="$pd_out" bs=1M 2>/dev/null
-  fi
+  dd if="$B/$pd_name" of="$pd_out" bs=1M 2>/dev/null
 }
 
 part_sha() {
@@ -257,38 +279,71 @@ sysfs_ro() {
   printf ''
 }
 
-# Make a target partition writable. Active preloader_raw is a dm-linear map
-# created with -ro; blockdev --setrw returns 0 but getro stays 1. Validate the
-# exact expected single-target table and rebuild it without -ro via dmctl.
+# Restore read-only on every partition whose ro state this worker lifted.
+# Idempotent and non-fatal internally: safe to call from rollback and on_exit.
+restore_ro_all() {
+  for rr_p in lk_a lk_b preloader_raw_a preloader_raw_b; do
+    [ "$(rofix_get "$rr_p")" = "1" ] || continue
+    rr_dev=$B/$rr_p
+    [ -e "$rr_dev" ] || continue
+    rr_real=$(readlink -f "$rr_dev" 2>/dev/null)
+    case "$rr_real" in *loop*) continue ;; esac
+    blockdev --setro "$rr_dev" >/dev/null 2>&1 || true
+    rr_ro=$(blockdev --getro "$rr_dev" 2>/dev/null)
+    rr_sro=$(sysfs_ro "$rr_p")
+    if [ "$rr_ro" = "1" ] && { [ -z "$rr_sro" ] || [ "$rr_sro" = "1" ]; }; then
+      rofix_set "$rr_p" 0
+    else
+      case " $RO_RESTORE_FAIL " in
+        *" $rr_p "*) ;;
+        *) RO_RESTORE_FAIL="$RO_RESTORE_FAIL $rr_p"; RO_RESTORE_FAIL=${RO_RESTORE_FAIL# } ;;
+      esac
+    fi
+  done
+}
+
+# Temporarily make a target partition writable, recording that we lifted its
+# original read-only state so restore_ro_all will set it back. Never falls back
+# to raw LUN access: failure here aborts with zero partition data written.
 ensure_writable() {
   ew_p=$1
   ew_act=$2
   ew_dev=$B/$ew_p
   [ -e "$ew_dev" ] || fail_abort prepare_rw "缺少分区节点：$ew_p"
   ew_real=$(readlink -f "$ew_dev" 2>/dev/null)
-  case "$ew_real" in */loop*) fail_abort prepare_rw "分区 $ew_p 指向 loop（$ew_real），拒绝写入" ;; esac
+  case "$ew_real" in *loop*) fail_abort prepare_rw "分区 $ew_p 指向 loop（$ew_real），拒绝写入" ;; esac
   if [ -e "$B/.$ew_p.hsu-real" ] || [ -L "$B/.$ew_p.hsu-real" ]; then
     fail_abort prepare_rw "分区 $ew_p 存在 HSU 虚拟化现场，拒绝写入"
+  fi
+
+  # Record original ro BEFORE any setrw attempt so exit always restores it.
+  ew_ro0=$(blockdev --getro "$ew_dev" 2>/dev/null)
+  ew_sro0=$(sysfs_ro "$ew_p")
+  if [ "$ew_ro0" = "0" ] && { [ -z "$ew_sro0" ] || [ "$ew_sro0" = "0" ]; }; then
+    return 0
   fi
 
   blockdev --setrw "$ew_dev" >/dev/null 2>&1 || true
   ew_ro=$(blockdev --getro "$ew_dev" 2>/dev/null)
   ew_sro=$(sysfs_ro "$ew_p")
   if [ "$ew_ro" = "0" ] && { [ -z "$ew_sro" ] || [ "$ew_sro" = "0" ]; }; then
+    rofix_set "$ew_p" 1
     return 0
   fi
 
-  if [ "$ew_p" != "preloader_raw$ew_act" ]; then
-    fail_abort prepare_rw "分区 $ew_p 仍为只读（ro=$ew_ro sysro=$ew_sro）"
-  fi
+  case "$ew_p" in
+    preloader_raw_a|preloader_raw_b) ;;
+    *) fail_abort prepare_rw "分区 $ew_p 仍为只读（ro=$ew_ro sysro=$ew_sro），拒绝解除" ;;
+  esac
   case "$ew_real" in
-    /dev/block/dm-*|/dev/block/mapper/*) ;;
-    *) fail_abort prepare_rw "活动槽 preloader 为只读但不是 dm 映射（$ew_real）" ;;
+    /dev/block/dm-*) ew_base=${ew_real##*/} ;;
+    *) fail_abort prepare_rw "只读 preloader $ew_p 不是 dm 映射（$ew_real），拒绝绕过 dm 直写" ;;
   esac
 
-  ew_base=${ew_real##*/}
   ew_dm=$(cat "/sys/block/$ew_base/dm/name" 2>/dev/null | tr -d '\r\n')
-  [ -n "$ew_dm" ] || fail_abort prepare_rw "读取活动槽 preloader 的 dm 名失败"
+  case "$ew_dm" in
+    ''|*[!a-zA-Z0-9_-]*) fail_abort prepare_rw "读取或校验 dm 名失败（$ew_base: $ew_dm）" ;;
+  esac
   ew_tbl=$(dmctl table "$ew_dm" 2>/dev/null | tr -d '\r')
   [ -n "$ew_tbl" ] || fail_abort prepare_rw "读取 dm 表失败（$ew_dm）"
 
@@ -302,6 +357,9 @@ ensure_writable() {
         ew_rest=${ew_rest# }
         ew_st=${ew_left%-*}
         ew_en=${ew_left#*-}
+        case "$ew_st:$ew_en" in
+          *[!0-9:]*|:*|*:) fail_abort prepare_rw "dm 表区间异常（$ew_left）" ;;
+        esac
         ew_l=$((ew_en - ew_st))
         ew_typ=${ew_rest%%,*}
         case "$ew_rest" in
@@ -322,6 +380,8 @@ ensure_writable() {
         [ "$ew_cnt" -eq 1 ] || fail_abort prepare_rw "dm 表存在多个 target（$ew_dm），拒绝重建"
         [ -z "$ew_extra" ] || fail_abort prepare_rw "dm 表字段异常（$ew_dm）"
         ;;
+      "" ) ;;
+      *) fail_abort prepare_rw "dm 表存在无法识别的行（$ew_dm）" ;;
     esac
   done <<TBL
 $ew_tbl
@@ -333,10 +393,21 @@ TBL
   [ "$ew_len" = "$DM_LEN" ] || fail_abort prepare_rw "dm 表长度异常（$ew_dm:$ew_len != $DM_LEN）"
   [ "$ew_toff" = "$DM_OFFSET" ] || fail_abort prepare_rw "dm 表偏移异常（$ew_dm:$ew_toff != $DM_OFFSET）"
   case "$ew_tdev" in
-    [0-9]*:[0-9]*) ;;
-    *) fail_abort prepare_rw "dm 表设备号异常（$ew_dm:$ew_tdev）" ;;
+    *[!0-9:]*|:*|*:) fail_abort prepare_rw "dm 表设备号异常（$ew_dm:$ew_tdev）" ;;
   esac
 
+  # Underlying target of preloader dm-linear must be a physical non-loop block
+  # device (checked via /sys/dev/block/<major:minor> when sysfs is available).
+  if [ -e "/sys/dev/block/$ew_tdev" ]; then
+    ew_under=$(readlink -f "/sys/dev/block/$ew_tdev" 2>/dev/null)
+    ew_ubase=${ew_under##*/}
+    case "$ew_ubase" in
+      ''|dm-*|loop*|*/*) fail_abort prepare_rw "dm 底层设备异常（$ew_tdev -> $ew_ubase）" ;;
+    esac
+  fi
+
+  # Mark before replace so even a partial table change is restored on exit.
+  rofix_set "$ew_p" 1
   mkdir -p "$W/probe" 2>/dev/null || true
   ew_errf="$W/probe/dmctl.err"
   ew_rc=0
@@ -344,96 +415,14 @@ TBL
   if [ "$ew_rc" -ne 0 ]; then
     ew_why=$(brief_err "$ew_errf")
     [ -n "$ew_why" ] || ew_why="dmctl 退出码 $ew_rc"
-  else
-    ew_ro=$(blockdev --getro "$ew_dev" 2>/dev/null)
-    ew_sro=$(sysfs_ro "$ew_p")
-    if [ "$ew_ro" = "0" ] && { [ -z "$ew_sro" ] || [ "$ew_sro" = "0" ]; }; then
-      return 0
-    fi
-    ew_why="dmctl 重建后仍只读（ro=$ew_ro sysro=$ew_sro）"
+    fail_abort prepare_rw "dmctl replace 重建 $ew_dm 失败（$ew_why），已中止（零分区写入，不启用裸 LUN 后备）"
   fi
-
-  # Fallback when dmctl replace fails or leaves the dm node read-only: write the
-  # underlying raw LUN at toff=648 sectors. setup_raw_lun validates geometry and
-  # proves on-device that the raw slice equals the dm partition content before
-  # setting RAW_PL_* (and checks a 0-byte write-open for write access).
-  if setup_raw_lun "$ew_tdev" "$ew_toff" "$ew_dev"; then
-    RAW_PL_NOTE="dmctl 未生效（$(printf '%s' "$ew_why" | cut -c1-72)），已改经裸 LUN ${RAW_PL_DEV##*/} 偏移 $DM_OFFSET 扇区直写"
+  ew_ro=$(blockdev --getro "$ew_dev" 2>/dev/null)
+  ew_sro=$(sysfs_ro "$ew_p")
+  if [ "$ew_ro" = "0" ] && { [ -z "$ew_sro" ] || [ "$ew_sro" = "0" ]; }; then
     return 0
   fi
-  fail_abort prepare_rw "dmctl replace 重建 $ew_dm 失败（$ew_why）；裸 LUN 后备也不可用（$RAW_SETUP_ERR）"
-}
-
-# Validate and probe raw LUN $1 (major:minor from the verified dm table) sector
-# offset $2. $3 is the dm partition node used to cross-check slice sha256.
-# Only sets RAW_PL_* after every check succeeds.
-setup_raw_lun() {
-  rl_tdev=$1; rl_toff=$2; rl_dm_node=$3
-  RAW_SETUP_ERR=""
-  case "$rl_tdev" in
-    *[!0-9:]*|:*|*:) RAW_SETUP_ERR="底层设备号格式异常（$rl_tdev）"; return 1 ;;
-  esac
-  case "$rl_toff" in
-    ''|*[!0-9]*) RAW_SETUP_ERR="底层扇区偏移非数字（$rl_toff）"; return 1 ;;
-  esac
-  [ $((rl_toff % 8)) -eq 0 ] && [ $((DM_LEN % 8)) -eq 0 ] || {
-    RAW_SETUP_ERR="扇区范围未 4096 对齐"; return 1; }
-  rl_link="/sys/dev/block/$rl_tdev"
-  [ -e "$rl_link" ] || { RAW_SETUP_ERR="缺少 $rl_link"; return 1; }
-  rl_real=$(readlink -f "$rl_link" 2>/dev/null)
-  rl_base=${rl_real##*/}
-  case "$rl_base" in
-    ''|*/*|dm-*|loop*) RAW_SETUP_ERR="底层块设备名异常（$rl_base）"; return 1 ;;
-  esac
-  [ "$(cat "/sys/class/block/$rl_base/dev" 2>/dev/null | tr -d '\r\n')" = "$rl_tdev" ] || {
-    RAW_SETUP_ERR="sysfs 设备号与 dm 表不一致（$rl_base）"; return 1; }
-  [ "$(cat "/sys/class/block/$rl_base/ro" 2>/dev/null | tr -d '\r\n')" = "0" ] || {
-    RAW_SETUP_ERR="裸块设备 $rl_base sysfs 为只读"; return 1; }
-  rl_node="/dev/block/$rl_base"
-  [ -e "$rl_node" ] || rl_node="/dev/$rl_base"
-  [ -e "$rl_node" ] || { RAW_SETUP_ERR="缺少裸块设备节点 $rl_base"; return 1; }
-  case "$rl_node" in
-    */loop*|*/dm-*) RAW_SETUP_ERR="后备节点指向 loop/dm（$rl_node）"; return 1 ;;
-  esac
-  [ "$(blockdev --getro "$rl_node" 2>/dev/null)" = "0" ] || {
-    RAW_SETUP_ERR="裸块设备 $rl_node getro 非 0"; return 1; }
-  rl_sz=$(blockdev --getsize64 "$rl_node" 2>/dev/null)
-  case "$rl_sz" in ''|*[!0-9]*) RAW_SETUP_ERR="无法读取 $rl_node 容量"; return 1 ;; esac
-  [ "$rl_sz" -ge $(((rl_toff + DM_LEN) * 512)) ] || {
-    RAW_SETUP_ERR="裸块设备容量不足（$rl_sz）"; return 1; }
-  rl_seek=$((rl_toff / 8))
-  rl_count=$((DM_LEN / 8))
-
-  # 1) Read probe: raw slice must match the dm partition view byte-for-byte.
-  mkdir -p "$W/probe" 2>/dev/null || true
-  if ! dd if="$rl_node" of="$W/probe/rawprobe.img" bs=4096 skip="$rl_seek" count="$rl_count" 2>"$W/probe/rawprobe.err"; then
-    RAW_SETUP_ERR="裸 LUN 读取失败：$(brief_err "$W/probe/rawprobe.err")"
-    rm -f "$W/probe/rawprobe.img"
-    return 1
-  fi
-  if [ "$(file_size "$W/probe/rawprobe.img")" != "$PL_SIZE" ]; then
-    RAW_SETUP_ERR="裸 LUN 试读长度不符"
-    rm -f "$W/probe/rawprobe.img"
-    return 1
-  fi
-  rl_raw_sha=$(sha_file "$W/probe/rawprobe.img")
-  rm -f "$W/probe/rawprobe.img"
-  rl_dm_sha=$(part_sha "$rl_dm_node")
-  [ -n "$rl_raw_sha" ] && [ "$rl_raw_sha" = "$rl_dm_sha" ] || {
-    RAW_SETUP_ERR="裸 LUN 试读内容与 dm 分区不一致"; return 1; }
-
-  # 2) Write-open probe: dd with count=0 opens the bdev for write and writes 0
-  # bytes (verifies SELinux write-open / block write permission non-destructively).
-  if ! dd if=/dev/null of="$rl_node" bs=4096 seek="$rl_seek" count=0 conv=notrunc 2>"$W/probe/rawprobe.err"; then
-    RAW_SETUP_ERR="裸 LUN 写打开失败：$(brief_err "$W/probe/rawprobe.err")"
-    return 1
-  fi
-
-  RAW_PL_PART=$ew_p
-  RAW_PL_DEV=$rl_node
-  RAW_PL_SEEK=$rl_seek
-  RAW_PL_COUNT=$rl_count
-  return 0
+  fail_abort prepare_rw "dmctl 重建后 $ew_p 仍只读（ro=$ew_ro sysro=$ew_sro），已中止（零分区写入，不启用裸 LUN 后备）"
 }
 
 backup_path() {
@@ -470,30 +459,67 @@ write_one() {
   wo_errf="$W/probe/write.err"
   WO_FAIL_ERR=""
   mkdir -p "$W/probe" 2>/dev/null || true
-  wo_raw=0
-  if [ -n "$RAW_PL_DEV" ] && [ "$wo_p" = "$RAW_PL_PART" ]; then wo_raw=1; fi
-  if [ "$wo_raw" = "1" ]; then
-    dd if="$wo_img" of="$RAW_PL_DEV" bs=4096 seek="$RAW_PL_SEEK" count="$RAW_PL_COUNT" conv=fsync,notrunc 2>"$wo_errf" || { WO_FAIL_ERR=$(brief_err "$wo_errf"); return 1; }
-  else
-    dd if="$wo_img" of="$wo_dev" bs=1M conv=fsync 2>"$wo_errf" || { WO_FAIL_ERR=$(brief_err "$wo_errf"); return 1; }
+  # Safety net: never write a node that currently reports read-only, nor a loop.
+  wo_real=$(readlink -f "$wo_dev" 2>/dev/null)
+  case "$wo_real" in *loop*) WO_FAIL_ERR="目标 $wo_p 指向 loop（$wo_real）"; return 1 ;; esac
+  wo_gro=$(blockdev --getro "$wo_dev" 2>/dev/null)
+  wo_gsro=$(sysfs_ro "$wo_p")
+  if [ "$wo_gro" != "0" ] || { [ -n "$wo_gsro" ] && [ "$wo_gsro" != "0" ]; }; then
+    WO_FAIL_ERR="目标 $wo_p 仍处于只读（ro=$wo_gro sysro=$wo_gsro），拒绝写入"
+    return 1
   fi
+  dd if="$wo_img" of="$wo_dev" bs=1M conv=fsync 2>"$wo_errf" || { WO_FAIL_ERR=$(brief_err "$wo_errf"); return 1; }
   sync
   blockdev --flushbufs "$wo_dev" >/dev/null 2>&1 || true
-  if [ "$wo_raw" = "1" ]; then
-    blockdev --flushbufs "$RAW_PL_DEV" >/dev/null 2>&1 || true
-  fi
   wo_rb="$W/probe/rb.img"
-  if [ "$wo_raw" = "1" ]; then
-    dd if="$RAW_PL_DEV" of="$wo_rb" bs=4096 skip="$RAW_PL_SEEK" count="$RAW_PL_COUNT" 2>/dev/null || { rm -f "$wo_rb"; return 1; }
-  else
-    dd if="$wo_dev" of="$wo_rb" bs=1M 2>/dev/null || { rm -f "$wo_rb"; return 1; }
-  fi
+  dd if="$wo_dev" of="$wo_rb" bs=1M 2>/dev/null || { rm -f "$wo_rb"; WO_FAIL_ERR="写后读回失败"; return 1; }
   wo_rsize=$(file_size "$wo_rb")
   wo_rsha=$(sha_file "$wo_rb")
   rm -f "$wo_rb"
   [ "$wo_rsize" = "$wo_size" ] || { WO_FAIL_ERR="读回长度 $wo_rsize != $wo_size"; return 1; }
   [ "$wo_rsha" = "$wo_sha" ] || { WO_FAIL_ERR="读回 sha256 不符"; return 1; }
   return 0
+}
+
+# Extract the underlying major:minor from a verified single linear dm table
+# with start=0, len=DM_LEN, offset=DM_OFFSET. Prints nothing and fails otherwise.
+dm_table_tdev() {
+  dt_dm=$1
+  case "$dt_dm" in ''|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+  dt_tbl=$(dmctl table "$dt_dm" 2>/dev/null | tr -d '\r')
+  dt_cnt=0
+  dt_td=""
+  while IFS= read -r dt_line; do
+    case "$dt_line" in
+      [0-9]*-[0-9]*:*)
+        dt_left=${dt_line%%:*}
+        dt_rest=${dt_line#*:}
+        dt_rest=${dt_rest# }
+        dt_st=${dt_left%-*}
+        dt_en=${dt_left#*-}
+        [ "$dt_st" = "0" ] || return 1
+        case "$dt_st:$dt_en" in *[!0-9:]*|:*|*:) return 1 ;; esac
+        dt_l=$((dt_en - dt_st))
+        dt_typ=${dt_rest%%,*}
+        [ "$dt_typ" = "linear" ] || return 1
+        case "$dt_rest" in *,*) dt_args=${dt_rest#*,}; dt_args=${dt_args# } ;; *) return 1 ;; esac
+        # shellcheck disable=SC2086
+        set -- $dt_args
+        [ $# -eq 2 ] || return 1
+        dt_td=$1
+        [ "$2" = "$DM_OFFSET" ] || return 1
+        [ "$dt_l" = "$DM_LEN" ] || return 1
+        dt_cnt=$((dt_cnt + 1))
+        ;;
+      "") ;;
+      *) return 1 ;;
+    esac
+  done <<TBL
+$dt_tbl
+TBL
+  [ "$dt_cnt" = "1" ] || return 1
+  case "$dt_td" in ''|*[!0-9:]*|:*|*:) return 1 ;; esac
+  printf '%s\n' "$dt_td"
 }
 
 restore_one() {
@@ -503,16 +529,29 @@ restore_one() {
   ro_sha=$(sha_file "$ro_bk")
   [ -n "$ro_sha" ] || return 1
   ro_dev=$B/$ro_p
-  ro_raw=0
-  if [ -n "$RAW_PL_DEV" ] && [ "$ro_p" = "$RAW_PL_PART" ]; then ro_raw=1; fi
-  if [ "$ro_raw" = "1" ]; then
-    dd if="$ro_bk" of="$RAW_PL_DEV" bs=4096 seek="$RAW_PL_SEEK" count="$RAW_PL_COUNT" conv=fsync,notrunc 2>/dev/null || return 1
-  else
-    dd if="$ro_bk" of="$ro_dev" bs=1M conv=fsync 2>/dev/null || return 1
+  # Rollback may run after a partition was set read-only again: temporarily
+  # re-open rw, restore backup, and keep RO_FIX flag set so on_exit re-locks it.
+  ro_gro=$(blockdev --getro "$ro_dev" 2>/dev/null)
+  if [ "$ro_gro" != "0" ]; then
+    blockdev --setrw "$ro_dev" >/dev/null 2>&1 || true
+    ro_gro=$(blockdev --getro "$ro_dev" 2>/dev/null)
+    [ "$ro_gro" = "0" ] || {
+      ro_real=$(readlink -f "$ro_dev" 2>/dev/null)
+      ro_base=${ro_real##*/}
+      ro_dm=$(cat "/sys/block/$ro_base/dm/name" 2>/dev/null | tr -d '\r\n')
+      ro_td=$(dm_table_tdev "$ro_dm" 2>/dev/null || true)
+      if [ -n "$ro_dm" ] && [ -n "$ro_td" ]; then
+        rofix_set "$ro_p" 1
+        dmctl replace "$ro_dm" linear 0 "$DM_LEN" "$ro_td" "$DM_OFFSET" >/dev/null 2>&1 || true
+      fi
+    }
+    ro_gro=$(blockdev --getro "$ro_dev" 2>/dev/null)
+    [ "$ro_gro" = "0" ] || return 1
+    rofix_set "$ro_p" 1
   fi
+  dd if="$ro_bk" of="$ro_dev" bs=1M conv=fsync 2>/dev/null || return 1
   sync
   blockdev --flushbufs "$ro_dev" >/dev/null 2>&1 || true
-  if [ "$ro_raw" = "1" ]; then blockdev --flushbufs "$RAW_PL_DEV" >/dev/null 2>&1 || true; fi
   ro_got=$(part_sha "$ro_dev" 2>/dev/null)
   [ "$ro_got" = "$ro_sha" ] || return 1
   return 0
@@ -547,12 +586,16 @@ rollback_all() {
 
 fail_and_rollback() {
   fr_err=$1
+  trap '' HUP INT TERM
   printf 'error=%s\n' "$fr_err"
   write_status running rollback "写入失败（$fr_err），正在从备份回滚…"
   ROLLBACK_OK=1
   rollback_all
-  if [ "$ROLLBACK_OK" = "1" ]; then
-    write_status failed "$fr_err" "写入失败（$fr_err），已自动回滚到原分区，设备未重启"
+  restore_ro_all
+  if [ "$ROLLBACK_OK" = "1" ] && [ -z "$RO_RESTORE_FAIL" ]; then
+    write_status failed "$fr_err" "写入失败（$fr_err），已自动回滚到原分区并恢复只读保护，设备未重启"
+  elif [ "$ROLLBACK_OK" = "1" ]; then
+    write_status failed "$fr_err" "写入失败（$fr_err），已回滚到原分区，但只读恢复未完成（$RO_RESTORE_FAIL）；请勿重启，厂商下次开机会重建 -ro"
   else
     write_status failed "$fr_err" "写入失败（$fr_err），自动回滚未完全成功！请保持供电、不要重启并立即检查"
   fi
@@ -561,6 +604,7 @@ fail_and_rollback() {
 
 cmd_run() {
   trap on_exit EXIT
+  trap 'fail_and_rollback "interrupted-by-signal"' HUP INT TERM
   mkdir -p "$UN" 2>/dev/null
   if [ "${UNLOCK_LOCK_HELD:-0}" = "1" ]; then
     printf '%s\n' "$$" > "$LOCKD/pid" 2>/dev/null
@@ -734,8 +778,9 @@ cmd_run() {
     fail_and_rollback "final_hash_mismatch"
   fi
 
-  u_done_msg="两槽 lk/preloader 已写入并读回校验一致；请确认电量充足后自行重启，下次开机应出现荣耀解锁黄字（不会自动重启）"
-  [ -n "$RAW_PL_NOTE" ] && u_done_msg="$u_done_msg（$RAW_PL_NOTE）"
+  restore_ro_all
+  u_done_msg="两槽 lk/preloader 已写入并读回校验一致，分区只读保护已恢复；请确认电量充足后自行重启，下次开机应出现荣耀解锁黄字（不会自动重启）"
+  [ -n "$RO_RESTORE_FAIL" ] && u_done_msg="两槽 lk/preloader 已写入并读回一致，但临时解除的只读标志恢复未完成（$RO_RESTORE_FAIL），下次开机会由厂商重建 -ro，重启前请勿对分区做任何写操作"
   write_status done done "$u_done_msg"
   exit 0
 }

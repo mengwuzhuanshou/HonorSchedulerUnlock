@@ -276,12 +276,11 @@ ota_check_fix=1
 # installed the hook module must be enabled with scope com.android.systemui in
 # LSPosed once. Default on (no polling/wakeups added).
 fingerprint_vibrate=1
-# ota_wp_fix (v2.4.7): remove the slot write protection applied after OTA
-# install (preloader_raw_a/b dm-linear -ro maps and lk_a/b if getro=1). Runs
-# `blockdev --setrw` + getro read-back, and when a dm-linear map stays ro uses
-# `dmctl replace <name> <table-without--ro>` then verifies both getro and sysfs
-# ro read 0 (otafix/apply.sh). No partition data is written; idempotent; vendor
-# recreates the -ro maps on boot so the daemon re-applies at each start.
+# ota_wp_fix (safety revision): protect preloader read-only barrier instead of
+# removing it. Never runs dmctl replace or setrw on preloader; verifies active
+# slot preloader dm -ro and restores `blockdev --setro` if an older build left
+# it rw. Runs unconditionally (also when switch is 0) so turning the switch off
+# restores protection rather than leaving preloader writable. See otafix/apply.sh.
 ota_wp_fix=1
 # ota_native_fix (v2.4.7): native update_engine source-hash guard. HnOUC sets
 # mscw.hnouc.update_engine.up=true -> init starts update_engine, which checks
@@ -810,15 +809,11 @@ log "touch_rate_fix: $(cat "$ST/touchrate" 2>/dev/null)"
 # Half (2): the geofence hook APK is installed/uninstalled post-boot below.
 sh "$MODDIR/eidfix/apply.sh" "$MODDIR" "$esim_fix"
 
-# ---------- OTA slot write-protection removal (v2.4.7) ----------
-# Preloader dm-linear maps are recreated -ro by the vendor on every boot, so
-# apply at each daemon start (cold boot and panel toggle). See otafix/apply.sh.
-if [ "$ota_wp_fix" = "1" ]; then
-  sh "$MODDIR/otafix/apply.sh" "$MODDIR" "$ota_wp_fix"
-  log "ota_wp_fix: $(cat "$ST/otawp" 2>/dev/null)"
-else
-  echo off > "$ST/otawp" 2>/dev/null
-fi
+# ---------- OTA slot read-only protection guard ----------
+# Always run otafix/apply.sh (even when WP_ON=0) so switching off restores any
+# rw preloader dm map left by older builds to read-only. Never touches loop links.
+sh "$MODDIR/otafix/apply.sh" "$MODDIR" "$ota_wp_fix"
+log "ota_wp_fix: $(cat "$ST/otawp" 2>/dev/null)"
 
 # ---------- OTA native source-hash guard (v2.4.7) ----------
 # One-shot, no background watcher/logcat: start runs on daemon start (boot or

@@ -1,17 +1,14 @@
 #!/system/bin/sh
-# ota_wp_fix (v2.4.7): remove OTA slot write protection (read-only dm-linear maps
-# and write-protected preloader/lk block nodes).
-#
-# Honor creates preloader_raw_<slot> as a dm-linear mapping with the -ro flag
-# (e.g. /dev/block/mapper/pl_a -> dm-74, sysfs ro=1), and lk/preloader_raw may
-# report getro=1 after an OTA install. NEBUMTK's stock route is
-# `blockdev --setrw` followed by a getro read-back, but on a dm-linear map
-# created read-only that call returns 0 while getro stays 1 (verified live on
-# pl_a: blockdev --setrw rc=0, --getro still 1). The real fix is to rebuild the
-# same table without -ro via `dmctl replace <name> <targets...>`, then verify
-# BOTH blockdev --getro and /sys/block/dm-XX/ro read 0. No data is written;
-# idempotent; the vendor recreates -ro maps on the next boot, so this runs at
-# every daemon start (boot + panel toggle) when the switch is on.
+# ota_wp_fix (safety revision): protect the vendor read-only barrier instead of
+# stripping it. The preloader dm-linear map of the active slot is created with
+# -ro by the vendor; removing it via `dmctl replace` and leaving it rw until the
+# next reboot allowed an accidental shell redirection to overwrite physical
+# preloader headers. This script NEVER runs `dmctl replace` and NEVER turns a
+# read-only preloader writable. Instead, when WP_ON=1 (and as a safety sweep also
+# when WP_ON=0), it verifies read-only state and restores `blockdev --setro` on
+# the active slot's non-loop dm preloader node if it was left rw (e.g. by an older
+# module build). Inactive preloader keeps its vendor default state. `lk_*` nodes
+# are status-reported only. Loop / virtualized by-name links are never touched.
 #
 #   $1 = module dir   $2 = 0|1 (ota_wp_fix)
 MODDIR=$1
@@ -22,125 +19,95 @@ WP_STF=$ST/otawp
 WP_LOG=$ST/log
 BLOCK=/dev/block/by-name
 
-if [ "$WP_ON" != "1" ]; then
-  echo "off" > "$WP_STF" 2>/dev/null
-  exit 0
-fi
+wp_sys_ro() {
+  wr_real=$(readlink -f "$BLOCK/$1" 2>/dev/null)
+  wr_base=${wr_real##*/}
+  for wr_path in "/sys/class/block/$wr_base/ro" "/sys/block/$wr_base/ro"; do
+    if [ -r "$wr_path" ]; then
+      cat "$wr_path" 2>/dev/null | tr -d '\r\n'
+      return 0
+    fi
+  done
+  printf ''
+}
 
 wp_result=""
 wp_ok=0
 wp_fail=0
 wp_add() {
-  # $1 = "name=status", $2 = 0 ok / 1 fail
   wp_result="$wp_result $1"
   if [ "$2" = "0" ]; then wp_ok=$((wp_ok + 1)); else wp_fail=$((wp_fail + 1)); fi
 }
 
-wp_one() {
-  wp_name=$1
-  wp_dev=$BLOCK/$wp_name
+act_slot=$(getprop ro.boot.slot_suffix 2>/dev/null)
+case "$act_slot" in
+  _a|_b) ;;
+  *) act_slot="" ;;
+esac
+
+for wp_p in preloader_raw_a preloader_raw_b; do
+  wp_dev=$BLOCK/$wp_p
   if [ ! -e "$wp_dev" ]; then
-    wp_add "$wp_name=missing" 1
-    return
+    wp_add "$wp_p=missing" 1
+    continue
   fi
-  wp_ro=$(blockdev --getro "$wp_dev" 2>/dev/null)
-  case "$wp_ro" in
-    0)
-      wp_add "$wp_name=rw" 0
-      return ;;
-    1) ;;
-    *)
-      wp_add "$wp_name=getro-fail" 1
-      return ;;
-  esac
-
   wp_real=$(readlink -f "$wp_dev" 2>/dev/null)
-  wp_dm=${wp_real##*/}
-
-  # 1) stock NEBUMTK step: try blockdev --setrw and always read getro back.
-  blockdev --setrw "$wp_dev" >/dev/null 2>&1
-  wp_ro=$(blockdev --getro "$wp_dev" 2>/dev/null)
-  if [ "$wp_ro" = "0" ]; then
-    wp_sys=""
-    [ -r "/sys/block/$wp_dm/ro" ] && wp_sys=$(cat "/sys/block/$wp_dm/ro" 2>/dev/null)
-    if [ -z "$wp_sys" ] || [ "$wp_sys" = "0" ]; then
-      wp_add "$wp_name=rw(setrw)" 0
-    else
-      wp_add "$wp_name=ro-fail(sys=$wp_sys)" 1
-    fi
-    return
+  if [ -e "$BLOCK/.$wp_p.hsu-real" ] || [ -L "$BLOCK/.$wp_p.hsu-real" ]; then
+    wp_add "$wp_p=virtualized" 0
+    continue
   fi
-
-  # 2) dm-linear read-only map: rebuild the exact table without -ro.
   case "$wp_real" in
-    /dev/block/dm-*) ;;
-    *)
-      wp_add "$wp_name=ro-fail($wp_real)" 1
-      return ;;
+    *loop*) wp_add "$wp_p=loop-skip" 0; continue ;;
   esac
-  wp_dmname=$(cat "/sys/block/$wp_dm/dm/name" 2>/dev/null)
-  if [ -z "$wp_dmname" ]; then
-    wp_add "$wp_name=dm-name-missing" 1
-    return
-  fi
-  wp_tbl=$(dmctl table "$wp_dmname" 2>/dev/null)
-  if [ -z "$wp_tbl" ]; then
-    wp_add "$wp_name=dm-table-fail" 1
-    return
-  fi
-
-  # dmctl table format, one target per line:
-  #   0-15736: linear, 8:0 648
-  #   -> dmctl replace <name> linear 0 15736 8:0 648
-  set --
-  wp_cnt=0
-  while IFS= read -r wp_line; do
-    case "$wp_line" in
-      [0-9]*-[0-9]*:*)
-        wp_left=${wp_line%%:*}
-        wp_rest=${wp_line#*:}
-        wp_rest=${wp_rest# }
-        wp_start=${wp_left%-*}
-        wp_end=${wp_left#*-}
-        wp_len=$((wp_end - wp_start))
-        wp_type=${wp_rest%%,*}
-        wp_data=""
-        case "$wp_rest" in
-          *,*) wp_data=${wp_rest#*,}; wp_data=${wp_data# } ;;
-        esac
-        [ "$wp_len" -gt 0 ] 2>/dev/null || continue
-        # shellcheck disable=SC2086
-        set -- "$@" "$wp_type" "$wp_start" "$wp_len" $wp_data
-        wp_cnt=$((wp_cnt + 1))
-        ;;
-    esac
-  done <<TBL
-$wp_tbl
-TBL
-
-  if [ "$wp_cnt" -eq 0 ]; then
-    wp_add "$wp_name=dm-parse-fail" 1
-    return
-  fi
-  if ! dmctl replace "$wp_dmname" "$@" >/dev/null 2>&1; then
-    wp_add "$wp_name=dm-replace-fail" 1
-    return
-  fi
   wp_ro=$(blockdev --getro "$wp_dev" 2>/dev/null)
-  wp_sys=$(cat "/sys/block/$wp_dm/ro" 2>/dev/null)
-  if [ "$wp_ro" = "0" ] && [ "$wp_sys" = "0" ]; then
-    wp_add "$wp_name=rw(dmctl)" 0
-  else
-    wp_add "$wp_name=ro-fail(ro=$wp_ro,sys=$wp_sys)" 1
-  fi
-}
+  wp_sro=$(wp_sys_ro "$wp_p")
+  wp_is_active=0
+  [ -n "$act_slot" ] && [ "$wp_p" = "preloader_raw$act_slot" ] && wp_is_active=1
 
-# Both slots: active and inactive. lk is a raw LUN node (getro 0 normally,
-# but setrw is attempted if a firmware/OTA marks it read-only), preloader_raw
-# is the dm-linear map created -ro by the vendor boot scripts.
-for wp_p in preloader_raw_a preloader_raw_b lk_a lk_b; do
-  wp_one "$wp_p"
+  if [ "$wp_is_active" = "1" ]; then
+    # Vendor guarantees active-slot preloader ro=1; restore it if found rw.
+    if [ "$wp_ro" = "1" ] && { [ -z "$wp_sro" ] || [ "$wp_sro" = "1" ]; }; then
+      wp_add "$wp_p=ro" 0
+      continue
+    fi
+    case "$wp_real" in
+      /dev/block/dm-*) ;;
+      *)
+        wp_add "$wp_p=active-rw-nondm(ro=$wp_ro,sys=$wp_sro)" 1
+        continue ;;
+    esac
+    blockdev --setro "$wp_dev" >/dev/null 2>&1 || true
+    wp_ro=$(blockdev --getro "$wp_dev" 2>/dev/null)
+    wp_sro=$(wp_sys_ro "$wp_p")
+    if [ "$wp_ro" = "1" ] && { [ -z "$wp_sro" ] || [ "$wp_sro" = "1" ]; }; then
+      wp_add "$wp_p=ro-restored" 0
+    else
+      wp_add "$wp_p=ro-restore-fail(ro=$wp_ro,sys=$wp_sro)" 1
+    fi
+  else
+    # Inactive slot preloader defaults to rw in vendor layout: report only.
+    wp_add "$wp_p=inactive(ro=$wp_ro,sys=$wp_sro)" 0
+  fi
 done
+
+for wp_p in lk_a lk_b; do
+  wp_dev=$BLOCK/$wp_p
+  if [ ! -e "$wp_dev" ]; then
+    wp_add "$wp_p=missing" 0
+    continue
+  fi
+  wp_real=$(readlink -f "$wp_dev" 2>/dev/null)
+  wp_ro=$(blockdev --getro "$wp_dev" 2>/dev/null)
+  case "$wp_real" in
+    *loop*) wp_add "$wp_p=loop(ro=$wp_ro)" 0 ;;
+    *) wp_add "$wp_p=lk(ro=$wp_ro)" 0 ;;
+  esac
+done
+
+if [ "$WP_ON" != "1" ]; then
+  printf '%s\n' "off" > "$WP_STF" 2>/dev/null
+  exit 0
+fi
 
 wp_result=${wp_result# }
 if [ "$wp_fail" -eq 0 ]; then
@@ -149,7 +116,8 @@ else
   wp_state="partial($wp_ok/$((wp_ok + wp_fail))) $wp_result"
 fi
 wp_prev=$(cat "$WP_STF" 2>/dev/null)
-echo "$wp_state" > "$WP_STF" 2>/dev/null
+printf '%s\n' "$wp_state" > "$WP_STF" 2>/dev/null
 if [ "$wp_state" != "$wp_prev" ]; then
-  echo "$(date '+%m-%d %H:%M:%S') otawp: $wp_state" >> "$WP_LOG" 2>/dev/null
+  printf '%s otawp: %s\n' "$(date '+%m-%d %H:%M:%S')" "$wp_state" >> "$WP_LOG" 2>/dev/null
 fi
+exit 0

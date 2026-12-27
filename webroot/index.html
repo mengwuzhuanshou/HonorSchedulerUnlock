@@ -201,7 +201,7 @@ canvas{width:100%;height:150px;display:block}
   <div class="note" id="dParaNote">—</div>
   <div class="row"><span class="n">OTA 增量包校验去除（HnOUC 系统状态/增量判定旁路）</span><button class="tg" id="tgOtaChk">…</button></div>
   <div class="note" id="dOtaChkNote">—</div>
-  <div class="row"><span class="n">OTA 槽位写保护去除（preloader_raw/lk 的 dm-ro 重建为 rw 并读回校验）</span><button class="tg" id="tgOtaWp">…</button></div>
+  <div class="row"><span class="n">preloader 只读屏障守护（保持/恢复活动槽 preloader 只读，防误写变砖；关闭时也会恢复只读）</span><button class="tg" id="tgOtaWp">…</button></div>
   <div class="note" id="dOtaWpNote">—</div>
   <div class="row"><span class="n">OTA 静态源哈希保护（update_engine 用出厂 lk/preloader 校验，解锁原槽不被改写）</span><button class="tg" id="tgOtaNat">…</button></div>
   <div class="note" id="dOtaNatNote">—</div>
@@ -608,27 +608,16 @@ function render(){
     trHtml = '<span style="color:var(--dim)">触控采样率常驻：等待守护执行…</span>';
   }
   dt.innerHTML = trHtml;
-  // ota_wp_fix (v2.4.7): slot write-protection removal state file.
+  // ota_wp_fix (safety revision): preloader read-only barrier guard state file.
   var dw = $('dOtaWpNote'), wpState = D.OTA_WP_STATE || '', wpHtml;
   if (D.CONF_OTA_WP_FIX !== '1') {
-    wpHtml = '<span style="color:var(--dim)">OTA 槽位写保护：已关闭（重启后由系统恢复原保护）</span>';
+    wpHtml = '<span style="color:var(--dim)">preloader 只读守护：开关已关闭（活动槽 preloader 只读保护仍已由脚本兜底恢复）</span>';
   } else if (wpState.indexOf('ok ') === 0) {
-    wpHtml = '<span style="color:var(--ok)">✓ 写保护已去除</span> <span style="color:var(--dim)">' + wpState + '</span>';
+    wpHtml = '<span style="color:var(--ok)">✓ preloader 只读保护正常（未拆 -ro）</span> <span style="color:var(--dim)">' + wpState + '</span>';
   } else if (wpState.indexOf('partial') === 0) {
-    // 与 ota_native_fix 联动：当前槽 lk 被 guard 换成只读 stock loop 是设计如此，
-    // 该只读 loop 不应也不能被 blockdev --setrw 改成 rw，不能算写保护残留。
-    var wpItems = wpState.replace(/^partial\([0-9]+\/[0-9]+\)\s*/, '').split(/\s+/);
-    var guardOn = (D.OTA_NATIVE_STATE || '').indexOf('armed') === 0;
-    var wpExpected = guardOn && wpItems.length > 0 && wpItems.every(function(it){
-      return it.indexOf('=rw') >= 0 || /^lk_[ab]=ro-fail\(\/dev\/block\/loop[0-9]+\)$/.test(it);
-    });
-    if (wpExpected) {
-      wpHtml = '<span style="color:var(--ok)">✓ 写保护已处理（当前槽 lk 为静态源哈希保护的只读 loop，属预期）</span> <span style="color:var(--dim)">' + wpState + '</span>';
-    } else {
-      wpHtml = '<span style="color:var(--warn)">写保护部分未去除：' + wpState + '</span>';
-    }
+    wpHtml = '<span style="color:var(--warn)">preloader 只读屏障异常（请重启一次由厂商重建 -ro，重启前勿写分区）：' + wpState + '</span>';
   } else {
-    wpHtml = '<span style="color:var(--dim)">写保护：等待守护执行…</span>';
+    wpHtml = '<span style="color:var(--dim)">preloader 只读屏障：等待守护检查…</span>';
   }
   dw.innerHTML = wpHtml;
   // ota_native_fix (v2.4.7): update_engine stock-source guard state file.

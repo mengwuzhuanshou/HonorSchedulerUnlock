@@ -598,16 +598,15 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
   算错，会把正常 misc 误判为 CRC 不正确）；校验四个分区容量；
   解压并 sha256 校验模块内置 `unlock/lk_unlocked.img.gz`（16 MiB，`44221ecc…`）与
   `unlock/preloader_unlocked.img.gz`（8,056,832 B，`4c93eb3c…`）。
-- **写保护**：四分区先 `blockdev --setrw` 并读回 `getro`；`preloader_raw_*` 等若被
-  dm-linear 只读映射包住，校验单条 linear 表（start=0、len=分区长度/512、offset=648）后
-  `dmctl replace` 重建为可写并复查 `blockdev --getro==0` 与 `/sys/block/dm-XX/ro==0`。
-  v2.7.2 起若 `dmctl replace` 返回非零（保留真实 stderr 摘要）或返回 0 后仍只读，
-  回退到底层裸 LUN 直写（荣耀官方 OTA 同样直接覆写裸 LUN）：先核对 `tdev` 对应
-  sysfs 设备号与块设备名（拒绝 loop/dm）、`getro/sysfs ro` 为 0、容量覆盖切片，再做
-  两项无损预检（裸 LUN 切片 sha256 与 dm 分区当前内容一致 + `count=0 conv=notrunc`
-  写打开测试），全过才用 `dd bs=4096 seek=81 count=1967 conv=fsync,notrunc` 写入，
-  备份/读回/最终校验/回滚统一走同一裸 LUN 切片，绝不触碰前 648 扇区 LUN 头；
-  预检不过则在 `prepare_rw` 直接失败并报告 dmctl 与裸 LUN 原因，四分区零写入。
+- **写保护（安全修正版）**：仅对本次需要写的分区处理——先记录进入前原始 `getro`/sysfs `ro`，
+  再 `blockdev --setrw` 并读回；`preloader_raw_*` 若被 dm-linear `-ro` 包住，严格校验单条
+  linear 表（start=0、len=15736、offset=648、底层非 loop/dm）、dm 名白名单后 `dmctl replace`
+  临时重建为可写并复查 `blockdev --getro==0` 与 sysfs `ro==0`。**已删除 v2.7.2 的裸 LUN 直写
+  后备**：`dmctl replace` 失败或重建后仍只读立即在 `prepare_rw` 零写入中止，绝不绕过 dm
+  只读层直写物理 LUN。所有被我们解除过只读的分区都会登记标记，在最终读回校验后、回滚后、
+  `EXIT` trap 以及 `HUP/INT/TERM` 信号中断路径统一执行 `blockdev --setro` 恢复只读并复查
+  `getro=1` + sysfs `ro=1`（恢复失败在状态消息和 stderr 显式告警）；写入前 `write_one` 再次
+  拦截只读或 loop 目标，回滚 `restore_one` 同样保护节点。
 - **与 OTA 静态源哈希保护（`ota_native_fix`）的冲突**：布防后 by-name `lk*` /
   `preloader_raw*` 被指向只读 loop（真实节点为 `.hsu-real`）。本工具若检测到虚拟化：
   物理四分区已全是解锁镜像则直接报 `already` 不写入；否则拒绝并提示先在主页关闭
@@ -626,7 +625,7 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
 - Magisk：管理器刷入 zip
 - 重启后生效（`service.sh` 在开机完成后自启守护进程）
 
-## OTA 增量包校验去除、槽位写保护去除与静态源哈希保护（`ota_check_fix` / `ota_wp_fix` / `ota_native_fix`，默认开；v2.4.7）
+## OTA 增量包校验去除、preloader 只读屏障守护与静态源哈希保护（`ota_check_fix` / `ota_wp_fix` / `ota_native_fix`，默认开；v2.4.7）
 
 `ota_check_fix` 复用内置 libxposed hook APK（作用域 `com.hihonor.ouc`），先按 HnOUC 18.0.4.115（117）反编译锚点：
 
@@ -655,12 +654,13 @@ A/B（同一 1 kHz 恒幅 WAV、MiXplorer 官方版、PC MOTU 麦克风固定位
 - **保解锁 / 分版本出厂 lk 种子**：解锁 lk 镜像本身是通杀的（`44221ecc…`，字库备份里的 `lk_a/b` 也是这个解锁镜像），但 update_engine 校验源哈希时比对的是**当前系统版本的出厂 lk**，不能用解锁 lk 当源，也不能按大版本假定通用。实测同一 OS11 内 110 与 117 的出厂 lk 已不同：110 固件 `lk.img` 7,978,480 B sha `d1e09f00…`（补零 16 MiB 后 `3b8acb35…`），117 出厂 lk 补零后 `e88fdbc4…`（其前 7,979,008 B 的 sha `58e26bd2…` 与 11-24 110→117 全量包 manifest 的 lk `new_hash` 完全一致），两者相差 201,087 字节；11-24 110→117 真机 OTA 也是用 `3b8acb35…` 作源、切槽后 reconcile 收下 `e88fdbc4…`。OS10 160 固件 `lk.img` 补零为 `cd074f70…`。因此已从固件包生成 `otafix/stock-lk.110.img.gz`（补零 sha `3b8acb35…`）与 `otafix/stock-lk.160.img.gz`（补零 sha `cd074f70…`）。官方远端全量包补齐了两个新版本：从 v741870 的 lk payload（`new_hash c377f29d…`）生成 `otafix/stock-lk.127.img.gz`（补零 sha `02990b97…`），从 v851383 的 lk payload（`new_hash 7d5ea18a…`）生成 `otafix/stock-lk.170.img.gz`（补零 sha `6ccdeb05…`，170 也实测与 160 不同）。`otafix/ota_guard.sh` 按 `ro.build.display.id` 选择：`10.0.0.127`→127、`10.0.0.160`→160、`10.0.0.170`→170、`11.0.0.110`→110，117/125 走默认 `stock-lk.img.gz` 的 `e88fdbc4…`；`tools/pack.py` 已打包全部 gz。
 - **未真机验证项**：OS10 127 / 160 / 170 与 OS11 110 的 HnOUC/eSIM hook、110/127/160/170 的补丁 `.so`、127 的相机补丁/EE 页补丁均为离线基于官方固件/远端全量包静态生成与校验（117 输入生成器输出与已上线旧二进制 sha 一致），尚未在对应固件设备上实跑。
 
-`ota_wp_fix` 由 `otafix/apply.sh` 实现（NEBUMTK 思路加固版）：
+`ota_wp_fix` 由 `otafix/apply.sh` 实现（安全修正版：守护 preloader 只读屏障，不再拆 `-ro`）：
 
-- 对 `preloader_raw_a/b`、`lk_a/b` 读 `blockdev --getro`，已是 0 跳过；
-- 为 1 时先 `blockdev --setrw` 并**读回** `--getro`（dm-linear ro 映射上该调用会 rc=0 但读回仍 1，不能只看返回码）；
-- 仍为 1 且是 dm 设备时，读 `/sys/block/dm-XX/dm/name` 与 `dmctl table <name>`，用 `dmctl replace <name> <去 -ro 的同一张表>` 重建为 rw，再同时验证 `blockdev --getro`=0 与 `/sys/block/dm-XX/ro`=0；
-- 不写任何分区数据、幂等；vendor 每次开机重建 -ro 表，所以守护进程每次启动（开机/面板切换开关）都会执行并写状态 `$ST/otawp`。
+- **绝不执行 `dmctl replace` 或 `dmctl` 去 `-ro`**，绝不把任何只读 preloader 改成可写；这是防止外部误写命令（如转义错误的重定向）写穿物理 preloader 的最后一道内核级屏障；
+- 无论开关为 1 还是 0（`service.sh` 无条件调用），都会对活动槽 `preloader_raw` 的非 loop dm 节点检查 `getro` 与 sysfs `ro`：若处于只读则确认 `ro`；若被旧版模块拆掉写保护（`getro=0`）则用 `blockdev --setro` **恢复只读**并读回核验；
+- 非活动槽 preloader 保持厂商默认状态（厂商默认活动槽 preloader `getro=1`、非活动槽 `getro=0`），不强加改动；`lk_a/b` 只读状态仅检测记录；
+- `ota_native_fix` 布防的 loop 或带 `.hsu-real` 的虚拟化 `by-name` 链接一律跳过，绝不对 loop 执行 `setrw`/`setro`；
+- 不写任何分区数据、幂等；守护每次启动（开机/面板切换）执行并写状态 `$ST/otawp`。卸载模块时 `uninstall.sh` 同样把活动槽非 loop dm preloader 恢复为只读。
 
 `ota_native_fix` 由 `otafix/ota_guard.sh` 实现（原生 update_engine 源哈希缺口）：
 
@@ -707,7 +707,7 @@ qr_fix=1                  # 扫码场景禁用主摄 QRFUSION 6 帧融合
 esim_fix=0                # eSIM 修复合并开关（① EID 校验旁路 + ② 电子围栏去除；开=合法 eSIM 激活码添加会失败需先关并重启，② 需在 LSPosed 启用一次）
 ota_check_fix=1           # OTA 增量包校验去除（HnOUC 13 处系统状态/增量判定旁路，需内置 hook APK 在 LSPosed 启用一次）
 fingerprint_vibrate=1     # 指纹解锁成功短震 20ms（原生只有失败震动；随内置 hook APK，作用域 com.android.systemui；面板开关即时生效）
-ota_wp_fix=1              # OTA 槽位写保护去除（preloader_raw/lk 的 dm-ro 重建为 rw 并读回）
+ota_wp_fix=1              # preloader 只读屏障守护（保持/恢复活动槽 preloader 的 dm 只读，绝不拆 -ro；关闭开关也会兜底恢复只读）
 ota_native_fix=1          # OTA 静态源哈希保护（update_engine 看到出厂 lk/preloader，不碰已解锁物理分区；一次性布防无常驻监听）
 para_reboot_fix=1         # 参数冷更新 + OTA/VAB 完成去自动重启（r8.a.e()->false；自动重启护栏 kh.p.C/E、z6.a.m、a7.a.a；手动/COTA/recovery 保留；需内置 hook APK 在 LSPosed 启用一次）
 smartae_target=185        # 主摄 SmartAE 目标（出厂 200，推荐 170-195，0=关）

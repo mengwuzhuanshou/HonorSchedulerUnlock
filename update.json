@@ -1,6 +1,6 @@
 {
-  "version": "v2.7.2",
-  "versionCode": 72,
-  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.7.2.zip",
-  "changelog": "v2.7.2（相对 v2.7.1）\n\n1. 修复一键解锁（双槽）在临时 root 环境卡在「✗ 失败 · 解除写保护」并报「dmctl replace 重建 pl_a 失败」：原脚本把 dmctl stderr 重定向到 /dev/null 吞掉了真实原因。现记录 dmctl 失败退出码与 stderr 摘要；若 dmctl 返回 0 但节点仍只读，也视为未生效。\n2. dmctl 失败时新增底层裸 LUN 直写后备（荣耀官方 OTA 亦直接覆写裸 LUN，不受 dm-linear 只读标志影响）：从已严格校验的单条 linear 表解析底层设备号（major:minor）与偏移 648 扇区，拒绝 loop/dm 自映射并核对 sysfs 设备号一致、裸块设备 getro/sysfs ro 均为 0、容量足够；随后做两项无损预检——只读切片与当前 dm 分区逐字节哈希一致（证明偏移长度映射无误）以及 0 字节写打开测试（验证 SELinux write 权限且不写一个字节）。全部通过才写入。\n3. 裸 LUN 直写只覆盖偏移 648 扇区之后的分区区段（dd conv=fsync,notrunc），前 648 扇区（331,776 B）LUN 头绝对不动；备份、读回校验、最终四分区校验与失败自动回滚全部统一走同一裸 LUN 节点切片。若裸 LUN 预检不通过（例如临时 root 的 SELinux 域无 preloader_block_device 写权限），在解除写保护阶段直接干净失败并报告 dmctl 与裸 LUN 双侧真实错误原因，四个分区零写入。\n"
+  "version": "v2.7.3",
+  "versionCode": 73,
+  "zipUrl": "https://raw.githubusercontent.com/mengwuzhuanshou/HonorSchedulerUnlock/main/dist/HonorSchedulerUnlock-v2.7.3.zip",
+  "changelog": "v2.7.3 是单独拆出的分区写入安全修复版（不含尚未实机验证的新功能），强烈建议仍在 v2.7.2 的用户升级：\n\n- **ota_wp_fix 不再拆 preloader 只读屏障**：旧版会把活动槽 preloader 的厂商只读映射（dm `-ro`）拆掉并一直保持可写；现在改为守护并恢复只读（关掉开关、卸载模块也会恢复），活动槽 preloader 重新拥有内核级防误写屏障。验证情况：本地模拟环境 35 项检查全部通过，尚未在真机实测（作者手机在修）。\n- **一键解锁删除裸 LUN 直写后备并恢复只读**：删除 v2.7.2 在 `dmctl replace` 失败时绕过 dm 直写底层裸 LUN 的逻辑，现在解不开写保护或重建后仍只读会零分区写入中止；临时解除过的只读在写完、失败回滚、退出及信号中断时统一恢复并读回核验，失败时明确告警。验证情况：模拟正常写入、dmctl 失败、坏表、写中途 IO 错误回滚、SIGTERM 中断回滚、只读恢复失败告警均通过；未真机验证。\n- **对旧命令误写的意义**：只要 preloader 只读屏障在，误敲的重定向写入会被内核只读层直接拒绝；如果之前装过 v2.7.2 且还没重启过，升级本版后守护会自动把活动槽 preloader 恢复为只读（也可重启一次由厂商重建）。\n"
 }

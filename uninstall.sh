@@ -107,8 +107,24 @@ pm uninstall com.tamer.esimfix >/dev/null 2>&1
 /data/adb/ksu/bin/resetprop -d persist.sys.hsu_fp_vibrate 2>/dev/null || \
   resetprop -d persist.sys.hsu_fp_vibrate 2>/dev/null
 rm -f $ST/esimhook
-# ota_wp_fix: the -ro dm maps are rebuilt rw until the next boot recreates
-# them from the vendor scripts; nothing persistent to undo (state goes with $ST).
+# ota_wp_fix (safety revision): older builds left preloader dm maps rw until
+# reboot. On uninstall, restore read-only on the active slot's non-loop dm
+# preloader node before removing module state (never touches loop links).
+_act=$(getprop ro.boot.slot_suffix 2>/dev/null)
+for _pl in preloader_raw_a preloader_raw_b; do
+  _dev=/dev/block/by-name/$_pl
+  [ -e "$_dev" ] || continue
+  [ -e "/dev/block/by-name/.$_pl.hsu-real" ] && continue
+  _real=$(readlink -f "$_dev" 2>/dev/null)
+  case "$_real" in *loop*|*mapper*|"") continue ;; esac
+  case "$_real" in
+    /dev/block/dm-*) ;;
+    *) continue ;;
+  esac
+  if [ "$_pl" = "preloader_raw$_act" ] && [ "$(blockdev --getro "$_dev" 2>/dev/null)" = "0" ]; then
+    blockdev --setro "$_dev" >/dev/null 2>&1 || true
+  fi
+done
 rm -f $ST/otawp
 # ota_native_fix: stop the stock-source guard and restore the by-name lk /
 # preloader links + loop labels BEFORE the state tree goes away.
